@@ -579,7 +579,7 @@ export function GenerateForm({ form }: { form: FormState }) {
                     chars state (useCharacters / "nai.chars"), so
                     switching tabs never loses either text. The
                     selected tab is not persisted. */}
-                <div className={cn(!c.enabled && "pointer-events-none opacity-50")}>
+                {c.enabled && (
                 <Tabs defaultValue="positive" className="mt-2">
                   <TabsList variant="line" className="h-9 w-full">
                     <TabsTrigger value="positive">Positive</TabsTrigger>
@@ -606,7 +606,7 @@ export function GenerateForm({ form }: { form: FormState }) {
                     />
                   </TabsContent>
                 </Tabs>
-                </div>
+                )}
               </div>
             ))}
             {form.chars.length < MAX_CHARS && (
