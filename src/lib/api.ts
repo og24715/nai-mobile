@@ -49,16 +49,21 @@ export interface GenerateRequest {
   // the request into an infill on the model's -inpainting
   // variant; every infill spends Anlas.
   mask?: string;
-  // Precise Reference (improvement #45): present only when the
-  // model supports it (V4.5 family) and at least one entry
-  // exists. image is PNG base64 downscaled client-side to a
-  // 1024px long side; the server expands the entries into the
-  // five director_reference_* arrays.
+  // Precise Reference (improvement #45, V5 in #117): present
+  // only when the model supports it (V4.5 / V5 families) and at
+  // least one entry exists. image is PNG base64 prepared
+  // client-side (V4.5: downscaled to a 1024px long side; V5:
+  // cover-cropped to the nearest official bucket size); the
+  // server expands the entries into the five
+  // director_reference_* arrays. fidelity is V4.5-only (V5
+  // ignores it); preferSameOutfit is V5-only and only affects
+  // the character / character&style captions.
   references?: {
     image: string;
     type: string;
     strength: number;
     fidelity: number;
+    preferSameOutfit?: boolean;
   }[];
 }
 

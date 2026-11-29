@@ -24,7 +24,7 @@ import {
   type SubscriptionInfo,
 } from "@/lib/api";
 import { DEFAULT_NEGATIVE } from "@/lib/options";
-import { fileToBase64, fileToCoverPngBase64, fileToDownscaledPngBase64 } from "@/lib/baseImage";
+import { fileToBase64, fileToCoverPngBase64, fileToDownscaledPngBase64, fileToV5PrecisePngBase64 } from "@/lib/baseImage";
 import { modelCaps } from "@/lib/capabilities";
 import {
   mapSettingsToForm,
@@ -130,9 +130,11 @@ export default function MainPage() {
     setVibes((prev) => prev.map((v) => (v.id === id ? { ...v, ...patch } : v)));
   };
   // Precise Reference (improvement #45): same session-state
-  // pattern as vibes. The downscaled PNG base64 is prepared at
-  // generation time (only for V4.5 models — elsewhere the server
-  // strips the parameters anyway).
+  // pattern as vibes. The PNG base64 is prepared at generation
+  // time (only for models with the capability — elsewhere the
+  // server strips the parameters anyway). preferSameOutfit is
+  // the V5-only toggle (#117); it stays in state on V4.5 too
+  // and is simply ignored there.
   interface RefEntry {
     id: number;
     file: File;
@@ -140,6 +142,7 @@ export default function MainPage() {
     type: string;
     strength: number;
     fidelity: number;
+    preferSameOutfit: boolean;
   }
   const [refs, setRefs] = useState<RefEntry[]>([]);
   const refSeq = useRef(0);
@@ -157,8 +160,11 @@ export default function MainPage() {
           file: f,
           url: URL.createObjectURL(f),
           type: "character",
-          strength: 0.7,
+          // V5 defaults differ from V4.5 (#117): Strength starts
+          // at 1.0 (its range is 0–5, not 0–1).
+          strength: modelCaps(model).isV5Precise ? 1 : 0.7,
           fidelity: 0.5,
+          preferSameOutfit: false,
         })),
       ]);
     }
@@ -170,7 +176,7 @@ export default function MainPage() {
       return prev.filter((r) => r.id !== id);
     });
   };
-  const updateRef = (id: number, patch: { type?: string; strength?: number; fidelity?: number }) => {
+  const updateRef = (id: number, patch: { type?: string; strength?: number; fidelity?: number; preferSameOutfit?: boolean }) => {
     setRefs((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
@@ -698,16 +704,21 @@ export default function MainPage() {
       vibePayload = encoded;
       setStatus({ kind: "", text: "Generating… (this can take a while)" });
     }
-    // Precise Reference (#45): downscale each entry to a 1024px
-    // long side and send the set; the server expands it into
-    // the director_reference_* arrays. V4.5 models only.
+    // Precise Reference (#45, V5 in #117): prepare each entry
+    // and send the set; the server expands it into the
+    // director_reference_* arrays. V4.5 keeps the 1024px
+    // downscale; V5 cover-crops to the nearest official bucket
+    // size, like the official V5 client.
     let refPayload: GenerateRequest["references"];
     if (modelCaps(model).preciseReference && refs.length) {
       try {
         refPayload = [];
+        const isV5 = modelCaps(model).isV5Precise;
         for (const r of refs) {
-          const b64 = await fileToDownscaledPngBase64(r.file, 1024);
-          refPayload.push({ image: b64, type: r.type, strength: r.strength, fidelity: r.fidelity });
+          const b64 = isV5
+            ? await fileToV5PrecisePngBase64(r.file)
+            : await fileToDownscaledPngBase64(r.file, 1024);
+          refPayload.push({ image: b64, type: r.type, strength: r.strength, fidelity: r.fidelity, preferSameOutfit: r.preferSameOutfit });
         }
       } catch {
         setStatus({ kind: "err", text: "Could not load a reference image" });
@@ -802,6 +813,7 @@ export default function MainPage() {
       type: r.type,
       strength: r.strength,
       fidelity: r.fidelity,
+      preferSameOutfit: r.preferSameOutfit,
     })),
     onAddRef: addRef,
     onRemoveRef: removeRef,

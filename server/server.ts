@@ -9,6 +9,7 @@
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
+import * as crypto from "crypto";
 import { unzipSync } from "fflate";
 import { fileURLToPath } from "url";
 
@@ -50,14 +51,27 @@ interface GenInput {
   // for models whose capability flags allow it (see modelCaps).
   vibes?: { encoded?: string; strength?: number; informationExtracted?: number }[];
   // Precise Reference (improvement #45): entries expanded into
-  // the director_reference_* arrays for V4.5 models only (see
-  // modelCaps); stripped for everything else.
-  references?: { image?: string; type?: string; strength?: number; fidelity?: number }[];
+  // the director_reference_* arrays for V4.5 / V5 models (see
+  // modelCaps); stripped for everything else. fidelity is
+  // V4.5-only, preferSameOutfit V5-only (#117).
+  references?: { image?: string; type?: string; strength?: number; fidelity?: number; preferSameOutfit?: boolean }[];
 }
 
 function clamp01(v: number, fallback: number): number {
   return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
 }
+
+function clampRange(v: number, min: number, max: number, fallback: number): number {
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+}
+
+// Per-process key for the V5 Precise Reference multipart
+// transport (#117): each reference image's cache_secret_key is
+// HMAC-SHA256 of its base64 under this key, mirroring the
+// verified V5 clients. Random per process is enough — the key
+// never leaves the server and the upstream only checks that the
+// cached entries match the uploaded parts of the same request.
+const IMAGE_CACHE_KEY = crypto.randomBytes(32);
 
 const V4_MODELS = new Set([
   "nai-diffusion-5-full", "nai-diffusion-5-curated",
@@ -72,15 +86,16 @@ function paramsVersion(model: string): number {
 
 // Per-model reference-feature availability — the server mirror of
 // src/lib/capabilities.ts (keep the two in sync; that file is the
-// documented single place to flip when V5 support lands):
+// documented single place to flip):
 // Vibe Transfer on the V4 + V4.5 families, Precise Reference on
-// V4.5 only, both off for V5 and V3. buildPayload strips the
-// reference parameters for unsupported models even when the
-// client sends them.
-function modelCaps(model: string): { vibeTransfer: boolean; preciseReference: boolean } {
+// V4.5 and V5 (#117), Vibe off for V5, both off for V3.
+// buildPayload strips the reference parameters for unsupported
+// models even when the client sends them.
+function modelCaps(model: string): { vibeTransfer: boolean; preciseReference: boolean; isV5Precise: boolean } {
   const v45 = model.startsWith("nai-diffusion-4-5");
+  const v5 = model.startsWith("nai-diffusion-5");
   const v4 = v45 || model.startsWith("nai-diffusion-4");
-  return { vibeTransfer: v4, preciseReference: v45 };
+  return { vibeTransfer: v4, preciseReference: v45 || v5, isV5Precise: v5 };
 }
 
 // Inpainting model for a base model (improvement #111): the
@@ -227,26 +242,43 @@ function buildPayload(g: GenInput) {
     parameters.reference_strength_multiple = vibes.map((v) => clamp01(Number(v.strength), 0.6));
     parameters.reference_information_extracted_multiple = vibes.map((v) => clamp01(Number(v.informationExtracted), 1));
   }
-  // Precise Reference (improvement #45): the five parallel
-  // director_reference_* arrays, in entry order. Descriptions
-  // carry the reference type as the base caption; the secondary
-  // strength is the fidelity inversion (1 - fidelity) and the
-  // information extracted is fixed at 1.0, matching the official
-  // client's shape. Stripped for non-V4.5 models even if sent.
+  // Precise Reference (improvement #45, V5 in #117): the five
+  // parallel director_reference_* arrays, in entry order.
+  // Descriptions carry the reference type as the base caption;
+  // on V4.5 the secondary strength is the fidelity inversion
+  // (1 - fidelity), on V5 it is fixed at 0 (V5 has no Fidelity)
+  // and Strength runs 0–5 instead of 0–1. The V5 caption mapping
+  // (verified in two independent third-party V5 clients):
+  // outfit -> "costume"; character with Prefer same outfit ->
+  // "character_mainoutfit"; character&style without it ->
+  // "character&style_anyoutfit"; everything else keeps its type
+  // name. Information extracted is fixed at 1.0, matching the
+  // official client's shape. Stripped for unsupported models
+  // even if sent, and skipped for infill (V5 inpainting does
+  // not support Precise Reference; this client never combines
+  // reference features with infill at all).
   const refs = (Array.isArray(g.references) ? g.references : [])
     .filter((r) => r && typeof r.image === "string" && r.image.length > 0)
     .slice(0, 4);
   if (!isInfill && caps.preciseReference && refs.length) {
-    const refType = (t: unknown) =>
-      t === "style" || t === "character&style" ? String(t) : "character";
+    const refCaption = (r: (typeof refs)[number]): string => {
+      if (caps.isV5Precise) {
+        if (r.type === "outfit") return "costume";
+        if (r.type === "character" && r.preferSameOutfit) return "character_mainoutfit";
+        if (r.type === "character&style" && !r.preferSameOutfit) return "character&style_anyoutfit";
+      }
+      return r.type === "style" || r.type === "character&style" ? String(r.type) : "character";
+    };
     parameters.director_reference_images = refs.map((r) =>
       String(r.image).replace(/^data:image\/[a-z+]+;base64,/i, ""));
     parameters.director_reference_descriptions = refs.map((r) => ({
-      caption: { base_caption: refType(r.type), char_captions: [] },
+      caption: { base_caption: refCaption(r), char_captions: [] },
       legacy_uc: false,
     }));
-    parameters.director_reference_strength_values = refs.map((r) => clamp01(Number(r.strength), 0.7));
-    parameters.director_reference_secondary_strength_values = refs.map((r) => 1 - clamp01(Number(r.fidelity), 0.5));
+    parameters.director_reference_strength_values = refs.map((r) =>
+      caps.isV5Precise ? clampRange(Number(r.strength), 0, 5, 1) : clamp01(Number(r.strength), 0.7));
+    parameters.director_reference_secondary_strength_values = refs.map((r) =>
+      caps.isV5Precise ? 0 : 1 - clamp01(Number(r.fidelity), 0.5));
     parameters.director_reference_information_extracted = refs.map(() => 1.0);
   }
   return { payload: { input, model: effModel, action: isInfill ? "infill" : isImg2Img ? "img2img" : "generate", parameters }, seed, model };
@@ -1543,6 +1575,44 @@ const server = http.createServer(async (req, res) => {
       const callNAI = async (): Promise<Response> => {
         const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 180_000);
         try {
+          // V5 Precise Reference transport (#117): the official
+          // V5 client does not send reference images as JSON
+          // base64 — the request becomes multipart, the images
+          // ride as binary parts, and the JSON part references
+          // them through director_reference_images_cached with
+          // an HMAC cache key per image (the shape verified in
+          // third-party V5 clients). An img2img base image rides
+          // the same way ("image" part + image_cache_secret_key).
+          // Everything else keeps the plain JSON body. The form
+          // is rebuilt on every call so the seedless-400 retry
+          // below sends the retry seed.
+          const params = payload.parameters as Record<string, unknown>;
+          const refImages = params.director_reference_images;
+          if (
+            payload.model.startsWith("nai-diffusion-5") &&
+            Array.isArray(refImages) &&
+            refImages.length > 0
+          ) {
+            const wireParams: Record<string, unknown> = { ...params };
+            const form = new FormData();
+            const addImage = (name: string, b64: string): string => {
+              form.append(name, new Blob([Buffer.from(b64, "base64")], { type: "image/png" }), "blob");
+              return crypto.createHmac("sha256", IMAGE_CACHE_KEY).update(b64, "ascii").digest("hex");
+            };
+            if (typeof wireParams.image === "string") {
+              wireParams.image_cache_secret_key = addImage("image", wireParams.image);
+              wireParams.image = "image";
+            }
+            wireParams.director_reference_images_cached = (refImages as string[]).map((b64, i) => {
+              const name = `director_ref_${i}`;
+              return { cache_secret_key: addImage(name, b64), data: name };
+            });
+            delete wireParams.director_reference_images;
+            form.append("request", new Blob([JSON.stringify({ ...payload, parameters: wireParams })], { type: "application/json" }), "blob");
+            return await fetch(API_URL, { method: "POST", signal: ctrl.signal,
+              headers: { Authorization: `Bearer ${token}`, "User-Agent": UA },
+              body: form });
+          }
           return await fetch(API_URL, { method: "POST", signal: ctrl.signal,
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "User-Agent": UA },
             body: JSON.stringify(payload) });

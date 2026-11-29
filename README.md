@@ -20,6 +20,7 @@ NovelAI 画像生成 API 用の、スマホ向けの薄いフロントエンド�
 - プロンプト欄の下にはタグチップ表示があり、タップすると重み (`n:: tag ::` 形式、±0.1 ステッパー / マイナス重みへの反転)、キャラ欄では `source#` / `target#` / `mutual#` 接頭辞の付け替え、削除ができる (`{}` `[]` を含む部分は表示のみ)
 - メイン画面の「画像から復元」から端末上の PNG を選ぶと、埋め込まれた NovelAI メタデータを端末内だけで読み取り、プロンプトや設定をフォームへ復元できる (アップロードはしない)。フォーム内の「Restore from Clipboard」からはクリップボードの画像でも同じ復元ができる (Clipboard API のため HTTPS ページでのみ動作し、フォームを開いている間の画像のみの貼り付けでも受け付ける)
 - ベース画像からの img2img と、部分だけを描き直す Inpaint。フォームの Base Image 直下の「Edit Mask」から全画面のマスク編集画面を開き、生成サイズに cover-crop した画像の上に直接塗る (送る画像とマスクが完全一致するので位置がズレない)。マスクがある間はバッジが inpaint 表示になり、送信は `action: "infill"` でモデルは `-inpainting` 版に切り替わる (V5 Curated のみ公式どおり V4.5 Curated の inpainting にフォールバック)。ベース画像やサイズを変えるとマスクは破棄される。Inpaint は毎回 Anlas を消費する
+- 参照画像は Reference Images セクションから付ける。Vibe Transfer は V4 / V4.5 のみ (エンコード 2 Anlas/枚)。Precise Reference は V4.5 と V5 で使え (5 Anlas/枚)、V4.5 では Strength (0〜1) + Fidelity、V5 では Strength (0〜5) のみ + Outfit タイプと Character / Both 向けの Prefer same outfit トグルになる。V5 の参照画像は公式バケットサイズへ cover-crop し、送信は参照画像をバイナリパートにした multipart 形式 (director_reference_images_cached) で行う。Inpaint とは併用しない
 - 生成画像の検索ページ (`/search`、メイン画面の Recent 見出し横の Search から移動可) で、`outputs/` の全画像をプロンプト等から検索できる
 
 ## タグサジェスト

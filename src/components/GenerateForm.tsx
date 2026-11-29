@@ -100,12 +100,13 @@ export interface FormState {
     type: string;
     strength: number;
     fidelity: number;
+    preferSameOutfit: boolean;
   }[];
   onAddRef: (files: File[]) => void;
   onRemoveRef: (id: number) => void;
   onUpdateRef: (
     id: number,
-    patch: { type?: string; strength?: number; fidelity?: number },
+    patch: { type?: string; strength?: number; fidelity?: number; preferSameOutfit?: boolean },
   ) => void;
   setPrompt: (v: string) => void;
   setNegative: (v: string) => void;
@@ -121,11 +122,14 @@ export interface FormState {
 const labelCls = "mb-1.5 block text-sm font-medium text-muted-foreground";
 
 // Precise Reference types (improvement #45): the value is the
-// API's description base_caption string; the label is the UI text.
+// type key the server maps to the API's description
+// base_caption; the label is the UI text. Outfit is V5-only
+// (#117) and is filtered in at render time on V5 models.
 const REF_TYPES = [
   { value: "character", label: "Character" },
   { value: "style", label: "Style" },
   { value: "character&style", label: "Both" },
+  { value: "outfit", label: "Outfit" },
 ];
 
 function numOr(v: string, fallback: number): number {
@@ -736,12 +740,19 @@ export function GenerateForm({ form }: { form: FormState }) {
               </div>
             </div>
 
-            {/* Precise Reference (improvement #45): 0–4 director
-                reference images (V4.5 only). Each entry's image is
-                downscaled client-side to a 1024px long side at
-                generation time and sent in the five
-                director_reference_* arrays; Fidelity is inverted
-                into the secondary strength on the server. Same
+            {/* Precise Reference (improvement #45, V5 in #117):
+                0–4 director reference images (V4.5 / V5). Each
+                entry's image is prepared client-side at
+                generation time (V4.5: downscaled to a 1024px long
+                side; V5: cover-cropped to the nearest official
+                bucket size) and sent in the five
+                director_reference_* arrays. V4.5: Fidelity is
+                inverted into the secondary strength on the
+                server. V5: there is no Fidelity — Strength runs
+                0–5, the Outfit type appears, and Character / Both
+                entries get the Prefer same outfit switch (the
+                official defaults — off for Character, on for
+                Both — are applied when the type is picked). Same
                 inert-with-note treatment on unsupported models.
                 Entries are grouped in one AttachmentGroup laid out
                 in a single full-width column (#53, #58), like the
@@ -787,18 +798,44 @@ export function GenerateForm({ form }: { form: FormState }) {
                       <Label className={labelCls}>Type</Label>
                       <NativeSelect
                         value={r.type}
-                        onChange={(e) =>
-                          form.onUpdateRef(r.id, { type: e.target.value })
-                        }
+                        onChange={(e) => {
+                          const type = e.target.value;
+                          form.onUpdateRef(r.id, {
+                            type,
+                            // Official V5 defaults for the new
+                            // toggle, applied at pick time (#117).
+                            ...(caps.isV5Precise &&
+                            (type === "character" || type === "character&style")
+                              ? { preferSameOutfit: type === "character&style" }
+                              : {}),
+                          });
+                        }}
                         className="w-full [&>select]:h-11 [&>select]:text-base"
                       >
-                        {REF_TYPES.map((t) => (
+                        {REF_TYPES.filter(
+                          (t) => caps.isV5Precise || t.value !== "outfit",
+                        ).map((t) => (
                           <NativeSelectOption key={t.value} value={t.value}>
                             {t.label}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
                     </div>
+                    {caps.isV5Precise &&
+                      (r.type === "character" || r.type === "character&style") && (
+                        <div className="flex items-center gap-3">
+                          <Switch
+                            checked={r.preferSameOutfit}
+                            onCheckedChange={(v) =>
+                              form.onUpdateRef(r.id, { preferSameOutfit: v })
+                            }
+                            aria-label="Prefer same outfit"
+                          />
+                          <span className="text-sm text-muted-foreground">
+                            Prefer same outfit
+                          </span>
+                        </div>
+                      )}
                     <div>
                       <Label className={labelCls}>
                         Strength{" "}
@@ -809,11 +846,12 @@ export function GenerateForm({ form }: { form: FormState }) {
                       <Slider className="px-2"
                         value={[r.strength]}
                         min={0}
-                        max={1}
+                        max={caps.isV5Precise ? 5 : 1}
                         step={0.05}
                         onValueChange={(val) => form.onUpdateRef(r.id, { strength: Array.isArray(val) ? val[0] : val })}
                       />
                     </div>
+                    {!caps.isV5Precise && (
                     <div>
                       <Label className={labelCls}>
                         Fidelity{" "}
@@ -829,6 +867,7 @@ export function GenerateForm({ form }: { form: FormState }) {
                         onValueChange={(val) => form.onUpdateRef(r.id, { fidelity: Array.isArray(val) ? val[0] : val })}
                       />
                     </div>
+                    )}
                       </div>
                     ))}
                   </AttachmentGroup>
@@ -851,6 +890,9 @@ export function GenerateForm({ form }: { form: FormState }) {
                     />
                   </label>
                 )}
+                <p className="text-xs text-muted-foreground">
+                  Costs 5 Anlas per reference image
+                </p>
               </div>
             </div>
           </div>
