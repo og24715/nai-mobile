@@ -73,6 +73,9 @@ export interface FormState {
   // over the cover-cropped base image. Only whether one is set
   // reaches the form; the base64 itself lives in MainPage.
   maskSet: boolean;
+  // Focused Inpainting selection (improvement #118): only
+  // whether one is set reaches the form, for the badge.
+  focusedSet: boolean;
   onEditMask: () => void;
   onClearMask: () => void;
   strength: string;
@@ -440,7 +443,7 @@ export function GenerateForm({ form }: { form: FormState }) {
                 Base Image
                 {form.baseImage && (
                   <span className="ml-1.5 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
-                    {form.maskSet ? "inpaint" : "img2img"}
+                    {form.maskSet ? (form.focusedSet ? "focused inpaint" : "inpaint") : "img2img"}
                   </span>
                 )}
               </Label>

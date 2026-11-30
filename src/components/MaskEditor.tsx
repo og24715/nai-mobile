@@ -9,9 +9,15 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
-import { Eraser, Paintbrush } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { Eraser, Paintbrush, Scan } from "lucide-react";
 import { cn } from "cn";
 import { fileToCoverPngBase64 } from "@/lib/baseImage";
+import {
+  computeFocusPlan,
+  type FocusRect,
+  type FocusedSpec,
+} from "@/lib/focused";
 
 interface Props {
   open: boolean;
@@ -25,9 +31,13 @@ interface Props {
   // Previously painted mask (black-and-white PNG base64, no data:
   // prefix), restored as the starting overlay when present.
   initialMask: string | null;
-  // Done reports the painted mask, or null when nothing is
-  // painted (which simply means plain img2img).
-  onDone: (mask: string | null) => void;
+  // Previously set Focused Inpainting selection (improvement
+  // #118), restored when the editor reopens.
+  initialFocused: FocusedSpec | null;
+  // Done reports the painted mask plus the focused selection
+  // when one is set, or null when nothing is painted and no
+  // selection is set (which simply means plain img2img).
+  onDone: (result: { mask: string; focused: FocusedSpec | null } | null) => void;
   onClose: () => void;
 }
 
@@ -40,14 +50,33 @@ const labelCls = "mb-1.5 block text-sm font-medium text-muted-foreground";
 // overlay's coverage is thresholded into the black-and-white PNG
 // NovelAI's infill expects (white = repaint, black = keep) — the
 // mask itself is strictly two-valued, with no feathering.
-export function MaskEditor({ open, file, width, height, initialMask, onDone, onClose }: Props) {
+//
+// Focused Inpainting (improvement #118): with the Focused switch
+// on, a selection rectangle is drawn over the image (drag on the
+// canvas in Select mode to make a new one, drag inside it to
+// move it). The Minimum Context Area slider widens the ring
+// around the selection that is sent along as context but not
+// repainted — shown as the red translucent band between the
+// selection and the outer crop outline. Painting still works
+// inside the selection; with nothing painted, the whole
+// selection becomes the repaint area. The crop / upscale /
+// composite itself happens at generation time (lib/focused.ts).
+export function MaskEditor({ open, file, width, height, initialMask, initialFocused, onDone, onClose }: Props) {
   const [src, setSrc] = useState<string | null>(null);
   const [brush, setBrush] = useState(48);
-  const [mode, setMode] = useState<"paint" | "erase">("paint");
+  const [mode, setMode] = useState<"paint" | "erase" | "select">("paint");
   const [painted, setPainted] = useState(false);
+  const [focusedOn, setFocusedOn] = useState(false);
+  const [rect, setRect] = useState<FocusRect | null>(null);
+  const [contextPx, setContextPx] = useState(64);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const lastRef = useRef<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<
+    | { kind: "new"; start: { x: number; y: number } }
+    | { kind: "move"; start: { x: number; y: number }; orig: FocusRect }
+    | null
+  >(null);
 
   // Prepare the cover-cropped base image whenever the editor
   // opens (or the file / size changes while it is open).
@@ -57,6 +86,12 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
     setSrc(null);
     setPainted(false);
     setMode("paint");
+    // Restore the focused selection from the previous session in
+    // this editor, or start with a centered half-size selection
+    // when Focused is switched on later.
+    setFocusedOn(!!initialFocused);
+    setRect(initialFocused ? initialFocused.rect : null);
+    setContextPx(initialFocused ? initialFocused.context : 64);
     (async () => {
       if (!file) return;
       try {
@@ -163,32 +198,25 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
     setPainted(false);
   };
 
-  const finish = () => {
+  // The painted overlay as a binary mask (1 = repaint), with the
+  // painted region dilated by 8px (improvement #115, dilation
+  // trial at his request). Infill runs in 1/8 latent space, so a
+  // pixel-hard mask edge quantizes into blocks and seams at the
+  // boundary; the grown margin lets the model blend across it.
+  // The on-screen painting is unchanged. Null when the overlay
+  // canvas is unavailable.
+  const paintedBin = (): Uint8Array | null => {
     const canvas = canvasRef.current;
-    if (!canvas || !painted) {
-      onDone(null);
-      return;
-    }
-    // Flatten the overlay onto black and threshold the coverage
-    // into a pure black-and-white mask PNG.
+    if (!canvas) return null;
     const t = document.createElement("canvas");
     t.width = width;
     t.height = height;
     const tctx = t.getContext("2d");
-    if (!tctx) {
-      onDone(null);
-      return;
-    }
+    if (!tctx) return null;
     tctx.fillStyle = "#000";
     tctx.fillRect(0, 0, width, height);
     tctx.drawImage(canvas, 0, 0);
-    const data = tctx.getImageData(0, 0, width, height);
-    const d = data.data;
-    // Dilate the painted region by 8px in the exported mask only
-    // (improvement #115, dilation trial at his request). Infill runs
-    // in 1/8 latent space, so a pixel-hard mask edge quantizes into
-    // blocks and seams at the boundary; the grown margin lets the
-    // model blend across it. The on-screen painting is unchanged.
+    const d = tctx.getImageData(0, 0, width, height).data;
     const R = 8;
     let bin = new Uint8Array(width * height);
     for (let p = 0, i = 0; p < bin.length; p++, i += 4)
@@ -214,16 +242,143 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
       return out;
     };
     bin = dilatePass(dilatePass(bin, true), false);
+    return bin;
+  };
+
+  // A binary mask as the PNG NovelAI's infill expects: white
+  // repaints, black keeps, and the alpha channel mirrors the
+  // mask (painted opaque, unpainted transparent) — the format
+  // working third-party infill clients send. An all-opaque alpha
+  // made the repainted region come back as a dark smudge.
+  const binToMaskPng = (bin: Uint8Array): string | null => {
+    const t = document.createElement("canvas");
+    t.width = width;
+    t.height = height;
+    const tctx = t.getContext("2d");
+    if (!tctx) return null;
+    const data = tctx.createImageData(width, height);
+    const d = data.data;
     for (let p = 0, i = 0; p < bin.length; p++, i += 4) {
       const v = bin[p] ? 255 : 0;
       d[i] = v;
       d[i + 1] = v;
       d[i + 2] = v;
-      d[i + 3] = 255;
+      d[i + 3] = v;
     }
     tctx.putImageData(data, 0, 0);
-    onDone(t.toDataURL("image/png").replace(/^data:image\/png;base64,/, ""));
+    return t.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
   };
+
+  const finish = () => {
+    // Focused (improvement #118): the repaint area is the
+    // selection — the painted strokes inside it when there are
+    // any, the whole selection when there are none. Painted
+    // strokes outside the selection are dropped, and the context
+    // ring always stays unpainted in the exported mask.
+    if (focusedOn && rect) {
+      const bin = new Uint8Array(width * height);
+      const srcBin = painted ? paintedBin() : null;
+      const x0 = Math.max(0, Math.round(rect.x));
+      const y0 = Math.max(0, Math.round(rect.y));
+      const x1 = Math.min(width, x0 + Math.round(rect.w));
+      const y1 = Math.min(height, y0 + Math.round(rect.h));
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          bin[y * width + x] = srcBin ? srcBin[y * width + x] : 1;
+        }
+      }
+      const mask = binToMaskPng(bin);
+      if (!mask) {
+        onDone(null);
+        return;
+      }
+      onDone({ mask, focused: { rect, context: contextPx } });
+      return;
+    }
+    if (!painted) {
+      onDone(null);
+      return;
+    }
+    const bin = paintedBin();
+    const mask = bin ? binToMaskPng(bin) : null;
+    if (!mask) {
+      onDone(null);
+      return;
+    }
+    onDone({ mask, focused: null });
+  };
+
+  // Selection dragging in Select mode (improvement #118): a drag
+  // starting inside the current selection moves it; a drag
+  // starting anywhere else draws a new selection from the drag
+  // start to the current point. Coordinates are image pixels,
+  // clamped to the image, with a 32px minimum size.
+  const selectDown = (p: { x: number; y: number }) => {
+    if (
+      rect &&
+      p.x >= rect.x &&
+      p.x < rect.x + rect.w &&
+      p.y >= rect.y &&
+      p.y < rect.y + rect.h
+    ) {
+      dragRef.current = { kind: "move", start: p, orig: { ...rect } };
+    } else {
+      dragRef.current = { kind: "new", start: p };
+      setRect({ x: p.x, y: p.y, w: 1, h: 1 });
+    }
+  };
+  const selectMove = (p: { x: number; y: number }) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (drag.kind === "move") {
+      const dx = p.x - drag.start.x;
+      const dy = p.y - drag.start.y;
+      setRect({
+        x: Math.min(Math.max(0, drag.orig.x + dx), width - drag.orig.w),
+        y: Math.min(Math.max(0, drag.orig.y + dy), height - drag.orig.h),
+        w: drag.orig.w,
+        h: drag.orig.h,
+      });
+    } else {
+      const x = Math.min(drag.start.x, p.x);
+      const y = Math.min(drag.start.y, p.y);
+      setRect({
+        x,
+        y,
+        w: Math.min(Math.abs(p.x - drag.start.x), width - x),
+        h: Math.min(Math.abs(p.y - drag.start.y), height - y),
+      });
+    }
+  };
+  const selectUp = () => {
+    dragRef.current = null;
+    setRect((r) =>
+      r ? { ...r, w: Math.max(32, r.w), h: Math.max(32, r.h) } : r,
+    );
+  };
+
+  const toggleFocused = (on: boolean) => {
+    setFocusedOn(on);
+    if (on) {
+      setMode("select");
+      setRect(
+        (r) =>
+          r ?? {
+            x: Math.round(width / 4),
+            y: Math.round(height / 4),
+            w: Math.round(width / 2),
+            h: Math.round(height / 2),
+          },
+      );
+    } else if (mode === "select") {
+      setMode("paint");
+    }
+  };
+
+  // The selection + context outline for the overlay (improvement
+  // #118), in percent of the displayed image.
+  const plan = focusedOn && rect ? computeFocusPlan(width, height, { rect, context: contextPx }) : null;
+  const pct = (v: number, total: number) => `${(v / total) * 100}%`;
 
   return (
     <Dialog
@@ -236,11 +391,21 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
         <DialogHeader className="border-b border-border px-5 py-4 text-left">
           <DialogTitle className="text-xl font-semibold">Paint Mask</DialogTitle>
           <DialogDescription>
-            Paint the area to repaint. Everything else stays as-is.
+            {focusedOn
+              ? "Drag a selection in Select mode, then paint inside it if you want only part of it redone — with no paint, the whole selection is redone. The selection is upscaled before inpainting, so small areas keep their detail."
+              : "Paint the area to repaint. Everything else stays as-is."}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 border-b border-border px-5 py-4">
+          <div className="flex items-center gap-3">
+            <Switch
+              checked={focusedOn}
+              onCheckedChange={toggleFocused}
+              aria-label="Focused Inpainting"
+            />
+            <span className="text-base">Focused Inpainting</span>
+          </div>
           <div className="flex items-center gap-2">
             <Button
               type="button"
@@ -258,6 +423,16 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
             >
               <Eraser /> Erase
             </Button>
+            {focusedOn && (
+              <Button
+                type="button"
+                variant={mode === "select" ? "default" : "secondary"}
+                className="h-11 flex-1 rounded-xl text-base"
+                onClick={() => setMode("select")}
+              >
+                <Scan /> Select
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"
@@ -267,6 +442,22 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
               Clear
             </Button>
           </div>
+          {focusedOn && (
+            <div>
+              <Label className={labelCls}>
+                Minimum Context Area{" "}
+                <span className="text-lg font-semibold tabular-nums text-foreground">{contextPx}</span>
+              </Label>
+              <Slider
+                className="px-2"
+                value={[contextPx]}
+                min={0}
+                max={256}
+                step={16}
+                onValueChange={(v) => setContextPx(Array.isArray(v) ? v[0] : v)}
+              />
+            </div>
+          )}
           <div>
             <Label className={labelCls}>
               Brush Size{" "}
@@ -288,7 +479,7 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
             <div
               className="relative w-full"
               style={{
-                maxWidth: `calc((100dvh - 330px) * ${width / height})`,
+                maxWidth: `calc((100dvh - ${focusedOn ? 470 : 330}px) * ${width / height})`,
                 aspectRatio: `${width} / ${height}`,
               }}
             >
@@ -304,27 +495,101 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
-                  drawingRef.current = true;
                   const p = posOf(e);
+                  if (mode === "select") {
+                    selectDown(p);
+                    return;
+                  }
+                  drawingRef.current = true;
                   lastRef.current = p;
                   stroke(p, p);
                 }}
                 onPointerMove={(e) => {
+                  if (mode === "select") {
+                    if (dragRef.current) selectMove(posOf(e));
+                    return;
+                  }
                   if (!drawingRef.current || !lastRef.current) return;
                   const p = posOf(e);
                   stroke(lastRef.current, p);
                   lastRef.current = p;
                 }}
                 onPointerUp={() => {
+                  if (mode === "select") {
+                    selectUp();
+                    return;
+                  }
                   drawingRef.current = false;
                   lastRef.current = null;
                   refreshPainted();
                 }}
                 onPointerCancel={() => {
+                  dragRef.current = null;
                   drawingRef.current = false;
                   lastRef.current = null;
                 }}
               />
+              {plan && (
+                <>
+                  {/* Context ring (improvement #118): the band
+                      between the crop outline and the selection,
+                      sent as context but not repainted. */}
+                  <div
+                    className="pointer-events-none absolute bg-red-500/20"
+                    style={{
+                      left: pct(plan.crop.x, width),
+                      top: pct(plan.crop.y, height),
+                      width: pct(plan.crop.w, width),
+                      height: pct(plan.inner.y - plan.crop.y, height),
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute bg-red-500/20"
+                    style={{
+                      left: pct(plan.crop.x, width),
+                      top: pct(plan.inner.y + plan.inner.h, height),
+                      width: pct(plan.crop.w, width),
+                      height: pct(plan.crop.y + plan.crop.h - (plan.inner.y + plan.inner.h), height),
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute bg-red-500/20"
+                    style={{
+                      left: pct(plan.crop.x, width),
+                      top: pct(plan.inner.y, height),
+                      width: pct(plan.inner.x - plan.crop.x, width),
+                      height: pct(plan.inner.h, height),
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute bg-red-500/20"
+                    style={{
+                      left: pct(plan.inner.x + plan.inner.w, width),
+                      top: pct(plan.inner.y, height),
+                      width: pct(plan.crop.x + plan.crop.w - (plan.inner.x + plan.inner.w), width),
+                      height: pct(plan.inner.h, height),
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute border-2 border-dashed border-white/80"
+                    style={{
+                      left: pct(plan.crop.x, width),
+                      top: pct(plan.crop.y, height),
+                      width: pct(plan.crop.w, width),
+                      height: pct(plan.crop.h, height),
+                    }}
+                  />
+                  <div
+                    className="pointer-events-none absolute border-2 border-primary"
+                    style={{
+                      left: pct(plan.inner.x, width),
+                      top: pct(plan.inner.y, height),
+                      width: pct(plan.inner.w, width),
+                      height: pct(plan.inner.h, height),
+                    }}
+                  />
+                </>
+              )}
             </div>
           ) : (
             <p className="text-base text-muted-foreground">Loading…</p>
@@ -345,7 +610,7 @@ export function MaskEditor({ open, file, width, height, initialMask, onDone, onC
             className="h-11 flex-1 rounded-xl text-base"
             onClick={finish}
           >
-            {painted ? "Done" : "Done (no mask)"}
+            {painted || focusedOn ? "Done" : "Done (no mask)"}
           </Button>
         </div>
       </DialogContent>

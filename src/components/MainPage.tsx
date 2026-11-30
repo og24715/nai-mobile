@@ -18,6 +18,7 @@ import {
   requestEnhance,
   requestFavorite,
   requestGenerate,
+  requestReplaceOutput,
   requestUpscale,
   type GenerateRequest,
   type RecentItem,
@@ -25,6 +26,14 @@ import {
 } from "@/lib/api";
 import { DEFAULT_NEGATIVE } from "@/lib/options";
 import { fileToBase64, fileToCoverPngBase64, fileToDownscaledPngBase64, fileToV5PrecisePngBase64 } from "@/lib/baseImage";
+import {
+  compositeFocusedPng,
+  computeFocusPlan,
+  cropUpscalePng,
+  isFullFramePlan,
+  type FocusPlan,
+  type FocusedSpec,
+} from "@/lib/focused";
 import { modelCaps } from "@/lib/capabilities";
 import {
   mapSettingsToForm,
@@ -64,16 +73,25 @@ export default function MainPage() {
   // is dropped whenever the base image or the size changes,
   // because it only aligns with that exact rendering.
   const [mask, setMask] = useState<string | null>(null);
+  // Focused Inpainting selection (improvement #118): set together
+  // with the mask in the mask editor; dropped at exactly the same
+  // moments as the mask, since it only aligns with the same
+  // cover-cropped rendering.
+  const [focused, setFocused] = useState<FocusedSpec | null>(null);
   const [maskEditorOpen, setMaskEditorOpen] = useState(false);
-  const pickBaseImage = (f: File) => {
+  const clearMask = () => {
     setMask(null);
+    setFocused(null);
+  };
+  const pickBaseImage = (f: File) => {
+    clearMask();
     setBaseImage((prev) => {
       if (prev) URL.revokeObjectURL(prev.url);
       return { file: f, url: URL.createObjectURL(f) };
     });
   };
   const clearBaseImage = () => {
-    setMask(null);
+    clearMask();
     setBaseImage((prev) => {
       if (prev) URL.revokeObjectURL(prev.url);
       return null;
@@ -497,7 +515,7 @@ export default function MainPage() {
     }
     if (sel.seed && r.seed !== undefined) setSeed(r.seed);
     setPendingRestore(null);
-    setMask(null);
+    clearMask();
     setStatus({ kind: "ok", text: "Settings restored from the image" });
     openModal();
   };
@@ -726,12 +744,42 @@ export default function MainPage() {
         return;
       }
     }
+    // Focused Inpainting (improvement #118): with a mask and a
+    // focused selection set, the send image / mask become the
+    // selection + context crop upscaled to ~1MP, and the
+    // generation size becomes the crop size. Everything else in
+    // the request is exactly the plain infill shape. A selection
+    // covering the whole frame at native size skips the focused
+    // path entirely. After the run, the returned crop is
+    // composited back into the full-size base image below.
+    let sendW = w;
+    let sendH = h;
+    let sendImage = image;
+    let sendMask = mask ?? undefined;
+    let focusPlan: FocusPlan | null = null;
+    if (image && mask && focused) {
+      const plan = computeFocusPlan(w, h, focused);
+      if (!isFullFramePlan(plan, w, h)) {
+        try {
+          const cropped = await cropUpscalePng(image, mask, plan);
+          sendImage = cropped.image;
+          sendMask = cropped.mask;
+          sendW = plan.genW;
+          sendH = plan.genH;
+          focusPlan = plan;
+        } catch {
+          setStatus({ kind: "err", text: "Could not prepare the focused crop" });
+          setGenerating(false);
+          return;
+        }
+      }
+    }
     const body: GenerateRequest = {
       prompt,
       negative,
       model,
-      width: w,
-      height: h,
+      width: sendW,
+      height: sendH,
       steps: Number(steps),
       scale: Number(scale),
       sampler,
@@ -745,12 +793,12 @@ export default function MainPage() {
       characters: chars
         .filter((c) => c.enabled)
         .map((c) => ({ prompt: c.prompt, negative: c.negative })),
-      ...(image
+      ...(sendImage
         ? {
-            image,
+            image: sendImage,
             strength: Number(strength),
             noise: Number(noise),
-            ...(mask ? { mask } : {}),
+            ...(sendMask ? { mask: sendMask } : {}),
           }
         : {}),
       ...(vibePayload ? { vibes: vibePayload } : {}),
@@ -762,7 +810,34 @@ export default function MainPage() {
         setStatus({ kind: "err", text: "Error: " + (j.error || httpStatus) });
       } else {
         setStatus({ kind: "ok", text: j.seed != null ? "Done seed=" + j.seed : "Done" });
-        if (j.images && j.images.length) setHeroUrl(j.images[0]);
+        if (j.images && j.images.length) {
+          // Focused Inpainting (improvement #118): the saved file
+          // is still the raw upscaled crop. Composite it back
+          // into the full-size base image and replace the saved
+          // file BEFORE the hero / recent list point at it, so
+          // the crop is never what the user sees or keeps. Any
+          // failure leaves the raw crop in place and says so.
+          if (focusPlan && image && mask) {
+            const savedUrl = j.images[0];
+            const savedName = decodeURIComponent(savedUrl.split("/").pop() || "");
+            try {
+              setStatus({ kind: "", text: "Compositing the focused result…" });
+              const r = await fetch(savedUrl, { cache: "no-store" });
+              if (!r.ok) throw new Error("HTTP " + r.status);
+              const blob = await r.blob();
+              const composited = await compositeFocusedPng(image, mask, blob, focusPlan, w, h);
+              const rep = await requestReplaceOutput(token, savedName, composited);
+              if (!rep.json.ok) throw new Error(rep.json.error || String(rep.status));
+              setStatus({ kind: "ok", text: j.seed != null ? "Done seed=" + j.seed : "Done" });
+            } catch (e) {
+              setStatus({
+                kind: "err",
+                text: "Focused result could not be composited (" + e + ") — the raw crop was saved instead",
+              });
+            }
+          }
+          setHeroUrl(j.images[0]);
+        }
         void refreshRecent();
         void refreshSubscription();
       }
@@ -790,8 +865,9 @@ export default function MainPage() {
     onPickBaseImage: pickBaseImage,
     onClearBaseImage: clearBaseImage,
     maskSet: mask != null,
+    focusedSet: focused != null,
     onEditMask: () => setMaskEditorOpen(true),
-    onClearMask: () => setMask(null),
+    onClearMask: clearMask,
     strength,
     noise,
     setStrength,
@@ -823,7 +899,7 @@ export default function MainPage() {
     setModel,
     setSize: (v: string) => {
       setSize(v);
-      setMask(null);
+      clearMask();
     },
     setSteps,
     setScale,
@@ -846,8 +922,10 @@ export default function MainPage() {
         width={Number(size.split("x")[0]) || 832}
         height={Number(size.split("x")[1]) || 1216}
         initialMask={mask}
-        onDone={(m) => {
-          setMask(m);
+        initialFocused={focused}
+        onDone={(result) => {
+          setMask(result ? result.mask : null);
+          setFocused(result ? result.focused : null);
           setMaskEditorOpen(false);
         }}
         onClose={() => setMaskEditorOpen(false)}

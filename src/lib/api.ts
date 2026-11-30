@@ -287,6 +287,36 @@ export async function requestGenerate(
   return { status: r.status, json: (await r.json()) as GenerateResponse };
 }
 
+export interface ReplaceOutputResponse {
+  ok: boolean;
+  // The replaced image, in the same shape as /api/recent items.
+  item?: RecentItem;
+  error?: string;
+}
+
+// Overwrite one outputs/ image with a client-composited PNG
+// (improvement #118): after a Focused Inpainting run the server
+// has saved the raw upscaled crop; the client composites it back
+// into the original full-size image and sends the result here.
+// The server transplants the saved crop's NovelAI text chunks
+// (the Comment metadata) into the replacement and rewrites the
+// XMP sidecar, so the file keeps its generation metadata.
+export async function requestReplaceOutput(
+  token: string,
+  name: string,
+  image: string,
+): Promise<{ status: number; json: ReplaceOutputResponse }> {
+  const r = await fetch("api/replace-output", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ name, image }),
+  });
+  return { status: r.status, json: (await r.json()) as ReplaceOutputResponse };
+}
+
 export interface EncodeVibeResponse {
   ok: boolean;
   vibe?: string;

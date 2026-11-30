@@ -348,6 +348,48 @@ function extractPngText(buf: Buffer): Map<string, string> | null {
   return out;
 }
 
+// Transplant the text chunks (tEXt / zTXt / iTXt) of one PNG
+// into another (improvement #118). Focused Inpainting composites
+// its result on a canvas, which drops the NovelAI Comment chunk
+// the returned crop carried; the replace-output endpoint below
+// splices the saved crop's text chunks into the composited PNG
+// so the final file keeps its generation metadata (prompts,
+// seed, and the parameters the search index and settings-restore
+// read). Whole chunks are copied byte-for-byte (their CRCs stay
+// valid), any text chunks the target already has are dropped
+// first, and the collected chunks are inserted before IEND.
+// Returns null when either buffer is not a PNG.
+const PNG_TEXT_TYPES = new Set(["tEXt", "zTXt", "iTXt"]);
+function transplantPngTextChunks(target: Buffer, source: Buffer): Buffer | null {
+  const isPng = (b: Buffer) =>
+    b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+  if (!isPng(target) || !isPng(source)) return null;
+  const chunksOf = (b: Buffer): { type: string; raw: Buffer }[] => {
+    const out: { type: string; raw: Buffer }[] = [];
+    let i = 8;
+    while (i + 8 <= b.length) {
+      const len = b.readUInt32BE(i);
+      const type = b.toString("latin1", i + 4, i + 8);
+      const end = i + 8 + len + 4;
+      if (end > b.length) break;
+      out.push({ type, raw: b.subarray(i, end) });
+      if (type === "IEND") break;
+      i = end;
+    }
+    return out;
+  };
+  const textChunks = chunksOf(source)
+    .filter((c) => PNG_TEXT_TYPES.has(c.type))
+    .map((c) => c.raw);
+  const parts: Buffer[] = [target.subarray(0, 8)];
+  for (const c of chunksOf(target)) {
+    if (PNG_TEXT_TYPES.has(c.type)) continue;
+    if (c.type === "IEND") parts.push(...textChunks);
+    parts.push(c.raw);
+  }
+  return Buffer.concat(parts);
+}
+
 // --- Personal tags (improvements #22 + #103) ---------------------------
 // Tags the user actually generates with, aggregated from the Comment
 // metadata of outputs/*.png (main prompt, UC, and every character
@@ -1296,6 +1338,35 @@ const server = http.createServer(async (req, res) => {
       }
       writeFavorites([...favs]);
       sendJson(res, 200, { ok: true, deleted }); return;
+    }
+    if (req.method === "POST" && p === "api/replace-output") {
+      // Replace one outputs/ image with a client-composited PNG
+      // (improvement #118, Focused Inpainting): /api/generate has
+      // already saved the raw upscaled crop under this name; the
+      // client composites it back into the original full-size
+      // image and sends the result here to take the crop's place,
+      // so outputs/ keeps exactly one file for the generation.
+      // The saved crop's NovelAI text chunks are transplanted
+      // into the replacement and the XMP sidecar is rewritten
+      // from the transplanted metadata. Same token gate as the
+      // other POST routes; the token is not used beyond the gate.
+      const auth = String(req.headers.authorization || "");
+      const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      if (token.length < 10) { sendJson(res, 401, { ok: false, error: "API token is not set. Open ⚙ Settings and save your Persistent API Token." }); return; }
+      const body = JSON.parse((await readBody(req, 24_000_000)).toString("utf8")) as { name?: unknown; image?: unknown };
+      const name = typeof body.name === "string" ? body.name : "";
+      // The name must be a file actually present in outputs/ —
+      // exact match against the directory listing, so no path
+      // traversal is possible.
+      if (!name || !outputPngNames().includes(name)) { sendJson(res, 400, { ok: false, error: "Image not found" }); return; }
+      const b64 = typeof body.image === "string" ? body.image.replace(/^data:image\/[a-z+]+;base64,/i, "") : "";
+      const png = Buffer.from(b64, "base64");
+      const existing = fs.readFileSync(path.join(OUTPUTS, name));
+      const merged = transplantPngTextChunks(png, existing);
+      if (!merged) { sendJson(res, 400, { ok: false, error: "Replacement is not a PNG" }); return; }
+      fs.writeFileSync(path.join(OUTPUTS, name), merged);
+      writeXmpSidecar(name);
+      sendJson(res, 200, { ok: true, item: { name, url: "outputs/" + encodeURIComponent(name), favorite: readFavorites().includes(name) } }); return;
     }
     if (req.method === "POST" && p === "api/upscale") {
       // Upscale (improvements #39 + #41): relay one outputs/ image to
