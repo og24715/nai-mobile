@@ -250,16 +250,60 @@ export function MaskEditor({ open, file, width, height, initialMask, initialFocu
   // mask (painted opaque, unpainted transparent) — the format
   // working third-party infill clients send. An all-opaque alpha
   // made the repainted region come back as a dark smudge.
+  // Improvement #120: feather the edge before encoding. The
+  // dilated mask from #115 was still binary, so its edge stepped
+  // from full repaint to full keep in one pixel and the boundary
+  // stayed visibly off even though the interior improved. A
+  // separable box blur (radius 8, edge-normalized so masks that
+  // touch the image border keep their value there) turns that
+  // step into a ~17px gray ramp centered on the dilated edge:
+  // deep inside stays 255, far outside stays 0, and only the
+  // boundary band carries partial values, in alpha as in RGB.
   const binToMaskPng = (bin: Uint8Array): string | null => {
     const t = document.createElement("canvas");
     t.width = width;
     t.height = height;
     const tctx = t.getContext("2d");
     if (!tctx) return null;
+    const R = 8;
+    let gray = new Float32Array(bin.length);
+    for (let p = 0; p < bin.length; p++) gray[p] = bin[p] ? 255 : 0;
+    const blurPass = (srcArr: Float32Array, horizontal: boolean) => {
+      const out = new Float32Array(srcArr.length);
+      const outer = horizontal ? height : width;
+      const inner = horizontal ? width : height;
+      const idx = (o: number, n: number) =>
+        horizontal ? o * width + n : n * width + o;
+      for (let o = 0; o < outer; o++) {
+        let sum = 0;
+        let count = 0;
+        for (let n = -R; n <= R; n++) {
+          if (n >= 0 && n < inner) {
+            sum += srcArr[idx(o, n)];
+            count++;
+          }
+        }
+        for (let n = 0; n < inner; n++) {
+          out[idx(o, n)] = sum / count;
+          const rem = n - R;
+          if (rem >= 0 && rem < inner) {
+            sum -= srcArr[idx(o, rem)];
+            count--;
+          }
+          const add = n + R + 1;
+          if (add >= 0 && add < inner) {
+            sum += srcArr[idx(o, add)];
+            count++;
+          }
+        }
+      }
+      return out;
+    };
+    gray = blurPass(blurPass(gray, true), false);
     const data = tctx.createImageData(width, height);
     const d = data.data;
     for (let p = 0, i = 0; p < bin.length; p++, i += 4) {
-      const v = bin[p] ? 255 : 0;
+      const v = Math.round(gray[p]);
       d[i] = v;
       d[i + 1] = v;
       d[i + 2] = v;
