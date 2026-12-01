@@ -179,7 +179,18 @@ export function mapSettingsToForm(
   // only on this restore path, never on typed/stored prompts.
   const prompt = str(p.prompt);
   if (prompt !== undefined) out.prompt = splitWeightedSections(prompt);
-  const negative = str(p.uc);
+  // Main negative (bug fix #119): on V4+ images the returned Comment
+  // leaves the top-level uc empty and stores the real negative only
+  // in v4_negative_prompt.caption.base_caption (verified on his own
+  // generations: uc is "" while the v4 base caption holds the full
+  // negative; the positive prompt, by contrast, does duplicate into
+  // the top-level prompt field). Prefer the v4 base caption when it
+  // is non-empty and fall back to uc for V3 / legacy images.
+  const v4nBase = str(
+    (p.v4_negative_prompt as CaptionBlock | undefined)?.caption
+      ?.base_caption,
+  );
+  const negative = v4nBase ? v4nBase : str(p.uc);
   if (negative !== undefined) out.negative = splitWeightedSections(negative);
   const steps = numStr(p.steps);
   if (steps !== undefined) out.steps = steps;
