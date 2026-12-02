@@ -24,6 +24,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Combobox,
   ComboboxContent,
@@ -152,10 +154,9 @@ function ChipWeightContent({
 }
 
 
-// A prompt field edited ONLY through its tag chips (improvements #21,
+// A prompt field edited through its tag chips (improvements #21,
 // #28): the chips plus an inline "add tag" input with the
-// suggestion combobox (#22, #54) are the whole editing UI — there is no
-// free-text textarea anymore. Each chip is a joined pill —
+// suggestion combobox (#22, #54) are the default editing UI. Each chip is a joined pill —
 // [badge][label][menu] for non-raw chips, [label][menu] for
 // raw chunks. The trailing segment opens the chip menu (#89:
 // Delete and, in character fields, Prefix). Tapping the label
@@ -848,6 +849,39 @@ export function TagField({
     </DropdownMenu>
   );
 
+  // --- Chips / Text mode (improvement #121) ---------------------
+  // A per-field, non-persisted view switch: Chips is the default
+  // chip editor above; Text is a plain textarea over the SAME
+  // string value. The field's string was already the single
+  // source of truth (chips are derived from it on every render),
+  // so Text mode needs no conversion at all — it binds the
+  // textarea straight to value/onChange, every keystroke saves
+  // through the field's normal setter exactly as chip edits do,
+  // and generation works identically in either mode. Switching
+  // back re-parses the text into chips with the existing parser,
+  // so weight syntax (1.3:: tag ::), :: groups, {} / [] chunks
+  // and character prefixes survive verbatim. Text mode renders
+  // no suggestions and no chip UI: it exists for fast paste /
+  // bulk edit / bulk delete. Switching drops the chip-only
+  // transient UI (open weight Popover, inline edit session,
+  // suggestion lists) so none of it leaks across the switch; an
+  // inline edit in progress has already committed on blur by
+  // the time the toggle tap lands.
+  const [mode, setMode] = useState<"chips" | "text">("chips");
+  const switchMode = (next: "chips" | "text") => {
+    if (next === mode) return;
+    setWeightChip(null);
+    setEditChip(null);
+    setEditDraft("");
+    setEditSuggestions([]);
+    setEditNoResults(false);
+    setEditHighlight(-1);
+    setSuggestions([]);
+    queryRef.current = "";
+    editQueryRef.current = "";
+    setMode(next);
+  };
+
   // React keys for the chips (improvement #82): keyed by chip
   // text + occurrence, NOT by segment/tag coordinates. A weight
   // edit that splits a section renumbers the coordinates of the
@@ -870,6 +904,46 @@ export function TagField({
 
   return (
     <div ref={rootRef} data-tagfield={fieldId} className="flex flex-col gap-2">
+      {/* Chips / Text mode toggle (improvement #121): the same
+          Tabs segmented pattern the form uses for its
+          Positive/Negative switch, in the default (muted pill)
+          variant so it reads as a view switch, right-aligned
+          above the field so the resting layout below it is
+          unchanged in either mode. */}
+      <div className="flex justify-end">
+        <Tabs
+          value={mode}
+          onValueChange={(v) => switchMode(v as "chips" | "text")}
+        >
+          <TabsList aria-label="Editor mode" className="h-11">
+            <TabsTrigger value="chips" className="px-3.5">
+              Chips
+            </TabsTrigger>
+            <TabsTrigger value="text" className="px-3.5">
+              Text
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+      {mode === "text" ? (
+        /* Text mode (#121): a plain Textarea bound directly to
+           the field's string value — no suggestions, no chips.
+           rows + field-sizing give it a comfortable multi-line
+           height that grows with long prompts. */
+        <Textarea
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          rows={6}
+          aria-label="Raw prompt text"
+          placeholder="Tags separated by commas"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          className="leading-relaxed"
+        />
+      ) : (
+      <>
       {/* Chips: capped in height with internal scrolling
           (improvement #77) so a long field scrolls on its own
           instead of stretching the whole form — about four rows
@@ -1267,6 +1341,8 @@ export function TagField({
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
+      </>
+      )}
     </div>
   );
 }
