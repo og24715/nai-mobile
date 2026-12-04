@@ -12,6 +12,8 @@ import * as path from "path";
 import * as crypto from "crypto";
 import { unzipSync } from "fflate";
 import { fileURLToPath } from "url";
+import { installNovelaiDnsFallback } from "./dnsFallback.js";
+installNovelaiDnsFallback();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

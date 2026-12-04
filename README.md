@@ -94,3 +94,7 @@ example は systemd の `%h` (使う人のホーム) 記法で書かれており
 生成した PNG はメタデータそのまま `outputs/` に保存される。
 保存のたびに、Immich のタグ検索用に `<ファイル名>.png.xmp` サイドカー (ポジティブプロンプトから生成した digiKam:TagsList + dc:description) も自動で書き出される。サイドカーの生成に失敗しても生成自体は失敗しない。
 `outputs/*.png` は .gitignore で除外されており、リポジトリには含めない。
+
+## 運用メモ
+
+- 2026-12-05: NovelAI 側の DNS から image.novelai.net のレコードが消え (権威サーバーが NXDOMAIN を返す)、サーバー側の名前解決が ENOTFOUND で全滅して生成できなくなった。本体バックエンドは novelai.net と同じ Cloudflare anycast IP (104.20.39.223 / 172.66.159.133) で生きていたため、server/dnsFallback.ts で「通常の DNS 解決が失敗したときだけ、その IP で引けたことにする」フォールバックを入れた。DNS が復旧すれば通常経路に戻り、このコードは発火しない。IP は novelai.net のゾーンが Cloudflare にある限り有効だが、将来引けなくなったらまず DNS 復旧状況と現行 IP を再確認すること。
