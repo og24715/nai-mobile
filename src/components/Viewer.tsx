@@ -2,17 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Heart, Search } from "lucide-react";
 import AutoHeight from "embla-carousel-auto-height";
 import type { RecentItem } from "@/lib/api";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import {
   Carousel,
   CarouselContent,
@@ -65,14 +55,9 @@ interface Props {
   // (improvement #63).
   onUseAsBaseImage: () => void;
   // Favorites (improvement #61): the hero's favorite state and
-  // its toggle (heart overlay button + context-menu item), plus
-  // the whole-outputs/ counts and the bulk "Delete Others" run.
+  // its toggle (heart overlay button + context-menu item).
   heroFavorite: boolean;
   onToggleFavorite: () => void;
-  othersCount: number;
-  favoritesCount: number;
-  onDeleteOthers: () => void;
-  deletingOthers: boolean;
 }
 
 // Main screen: hero carousel on top, status line, and the
@@ -89,15 +74,13 @@ interface Props {
 // #62 + #63); the
 // upscale and enhance items open parameter dialogs first
 // (improvements #41 + #42). The hero also carries a heart overlay
-// button (bottom-right) toggling its favorite state, favorited
-// thumbnails get a heart badge, and the Recent header has a
-// "Delete Others" bulk-delete with a confirmation dialog
-// (improvement #61). While a generation is in flight and there
+// button (bottom-right) toggling its favorite state, and
+// favorited thumbnails get a heart badge (improvement #61; the
+// "Delete Others" bulk-delete was removed in #123 as too
+// dangerous). While a generation is in flight and there
 // are no images at all, a Skeleton with the selected size's
 // aspect ratio fills the hero area (improvement #74).
-export function Viewer({ heroUrl, status, busy, items, formSize, onSelect, onRestoreHero, onUpscale, upscaling, onEnhance, enhancing, onHeroLoad, onDownloadClean, onUseAsBaseImage, heroFavorite, onToggleFavorite, othersCount, favoritesCount, onDeleteOthers, deletingOthers }: Props) {
-  const [confirmOpen, setConfirmOpen] = useState(false);
-
+export function Viewer({ heroUrl, status, busy, items, formSize, onSelect, onRestoreHero, onUpscale, upscaling, onEnhance, enhancing, onHeroLoad, onDownloadClean, onUseAsBaseImage, heroFavorite, onToggleFavorite }: Props) {
   // --- Hero carousel selection sync (improvement #71) ---
   // The carousel's selected snap IS the current image; it stays
   // in sync with the heroUrl selection state both ways (the two
@@ -139,8 +122,8 @@ export function Viewer({ heroUrl, status, busy, items, formSize, onSelect, onRes
   }, [carouselApi]);
 
   // Selection -> carousel: an outside change (thumbnail tap, a
-  // fresh generation / upscale / enhance result, the
-  // delete-others fallback) scrolls the carousel to match.
+  // fresh generation / upscale / enhance result) scrolls the
+  // carousel to match.
   useEffect(() => {
     if (!carouselApi || heroIndex < 0) return;
     if (carouselApi.selectedScrollSnap() !== heroIndex) {
@@ -283,14 +266,6 @@ export function Viewer({ heroUrl, status, busy, items, formSize, onSelect, onRes
                 <Search />
                 Search
               </a>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={othersCount === 0 || deletingOthers}
-              onClick={() => setConfirmOpen(true)}
-            >
-              Delete Others
-            </Button>
             </div>
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3">
@@ -328,30 +303,6 @@ export function Viewer({ heroUrl, status, busy, items, formSize, onSelect, onRes
           </div>
         </section>
       </main>
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete other images?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {favoritesCount > 0
-                ? `Delete ${othersCount} ${othersCount === 1 ? "image" : "images"}? Your ${favoritesCount} ${favoritesCount === 1 ? "favorite" : "favorites"} will be kept.`
-                : `Delete all ${othersCount} ${othersCount === 1 ? "image" : "images"}? You have no favorites, so everything will be deleted.`}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setConfirmOpen(false);
-                onDeleteOthers();
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   );
 }

@@ -759,8 +759,9 @@ function getPersonalCounts(): Promise<Map<string, PersonalEntry>> {
 }
 
 // --- Favorites (improvement #61) ----------------------------------------
-// The user marks the generations he likes as favorites; everything
-// else can then be bulk-deleted ("Delete Others"). The store is a
+// The user marks the generations he likes as favorites.
+// (The "Delete Others" bulk-delete was removed in #123 as too
+// dangerous; favorites are now purely a marker.) The store is a
 // plain JSON array of output filenames in data/favorites.json
 // (gitignored with the rest of data/). Entries whose files have
 // disappeared are pruned whenever the store is read or written.
@@ -1316,30 +1317,6 @@ const server = http.createServer(async (req, res) => {
       writeFavorites(fav ? [...favs, name] : favs.filter((n) => n !== name));
       // Same item shape as /api/recent entries.
       sendJson(res, 200, { ok: true, item: { name, url: "outputs/" + encodeURIComponent(name), favorite: fav } }); return;
-    }
-    if (req.method === "POST" && p === "api/delete-others") {
-      // Delete Others (improvement #61): bulk-delete every
-      // outputs/ PNG that is NOT a favorite. Only names taken
-      // from the directory listing itself are ever unlinked, so
-      // nothing outside outputs/ can be touched. Same token gate
-      // as the other POST routes.
-      const auth = String(req.headers.authorization || "");
-      const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-      if (token.length < 10) { sendJson(res, 401, { ok: false, error: "API token is not set. Open ⚙ Settings and save your Persistent API Token." }); return; }
-      await readBody(req); // no body fields; drained for symmetry
-      const favs = new Set(readFavorites());
-      let deleted = 0;
-      for (const name of outputPngNames()) {
-        if (favs.has(name)) continue;
-        try {
-          fs.unlinkSync(path.join(OUTPUTS, name));
-          deleted++;
-        } catch {
-          /* already gone — not counted */
-        }
-      }
-      writeFavorites([...favs]);
-      sendJson(res, 200, { ok: true, deleted }); return;
     }
     if (req.method === "POST" && p === "api/replace-output") {
       // Replace one outputs/ image with a client-composited PNG

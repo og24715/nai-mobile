@@ -23,6 +23,7 @@ NovelAI 画像生成 API 用の、スマホ向けの薄いフロントエンド�
 - Focused Inpainting (#118): マスク編集画面の Focused スイッチを ON にすると矩形選択 (Select モードでドラッグ作成、内側ドラッグで移動) と Minimum Context Area (選択の周囲に付ける文脈の幅、赤い帯で表示) が使える。選択内は通常どおり塗ってもよく、塗らなければ選択全体が描き直し対象になる。生成時は選択＋文脈を切り取って約1MP (各辺64の倍数) に拡大したものを通常の infill として送り、返ってきた切り取り画像を元の大きさに戻して元画像へ合成 (マスク内は新しいピクセル、マスク外は元のピクセル、境界は数pxぼかして馴染ませる) し、保存済みの切り取りファイルを合成済みの全体画像で置き換える (NovelAI の Comment メタデータはチャンク移植で保持し、XMP サイドカーも再生成する)。専用の API パラメータはなく、公式クライアントと同じくクライアント側の切り取り＋合成で実現している。全体を覆う選択では通常の Inpaint と同じ経路になる
 - 参照画像は Reference Images セクションから付ける。Vibe Transfer は V4 / V4.5 のみ (エンコード 2 Anlas/枚)。Precise Reference は V4.5 と V5 で使え (5 Anlas/枚)、V4.5 では Strength (0〜1) + Fidelity、V5 では Strength (0〜5) のみ + Outfit タイプと Character / Both 向けの Prefer same outfit トグルになる。V5 の参照画像は公式バケットサイズへ cover-crop し、送信は参照画像をバイナリパートにした multipart 形式 (director_reference_images_cached) で行う。Inpaint とは併用しない
 - 生成画像の検索ページ (`/search`、メイン画面の Recent 見出し横の Search から移動可) で、`outputs/` の全画像をプロンプト等から検索できる
+- お気に入り (♥) は単なる目印のみ。「お気に入り以外を一括削除」する Delete Others は危険なため #123 で UI・クライアント・サーバーエンドポイントごと撤去した
 
 ## タグサジェスト
 

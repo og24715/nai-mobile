@@ -13,7 +13,6 @@ import { usePersistedField } from "@/hooks/usePersistedField";
 import {
   fetchRecent,
   fetchSubscription,
-  requestDeleteOthers,
   requestEncodeVibe,
   requestEnhance,
   requestFavorite,
@@ -201,11 +200,6 @@ export default function MainPage() {
   const [heroUrl, setHeroUrl] = useState("");
   const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
   const [items, setItems] = useState<RecentItem[]>([]);
-  // Whole-outputs/ totals behind the recent list (improvement
-  // #61): the Delete-Others confirmation counts from these, not
-  // from the 30 shown items.
-  const [recentMeta, setRecentMeta] = useState({ total: 0, favoriteCount: 0 });
-  const [deletingOthers, setDeletingOthers] = useState(false);
   const [status, setStatusState] = useState<StatusState>({ kind: "", text: "" });
   // Every error that lands in the status line also fires an error
   // toast carrying the same text (improvement #25) — upstream
@@ -241,9 +235,8 @@ export default function MainPage() {
 
   const refreshRecent = useCallback(async () => {
     try {
-      const { items: list, total, favoriteCount } = await fetchRecent();
+      const { items: list } = await fetchRecent();
       setItems(list);
-      setRecentMeta({ total, favoriteCount });
       setHeroUrl(list.length ? list[0].url : "");
     } catch {
       /* leave the viewer as-is */
@@ -562,12 +555,6 @@ export default function MainPage() {
     setItems((prev) =>
       prev.map((i) => (i.name === name ? { ...i, favorite: next } : i)),
     );
-    if (heroItem) {
-      setRecentMeta((m) => ({
-        ...m,
-        favoriteCount: m.favoriteCount + (next ? 1 : -1),
-      }));
-    }
     try {
       const { status: httpStatus, json: j } = await requestFavorite(token, name, next);
       if (!j.ok) {
@@ -578,40 +565,6 @@ export default function MainPage() {
       setStatus({ kind: "err", text: "Network error: " + e });
       void refreshRecent();
     }
-  };
-
-  // Delete Others (improvement #61): the server bulk-deletes
-  // every non-favorite in outputs/. The hero survives when it is
-  // a favorite; when it was deleted, fall back to the newest
-  // remaining image (or the empty state).
-  const deleteOthers = async () => {
-    const token = readStored(TOKEN_KEY);
-    if (!token) {
-      location.replace("setup");
-      return;
-    }
-    setDeletingOthers(true);
-    try {
-      const { status: httpStatus, json: j } = await requestDeleteOthers(token);
-      if (!j.ok) {
-        setStatus({ kind: "err", text: "Error: " + (j.error || httpStatus) });
-      } else {
-        try {
-          const { items: list, total, favoriteCount } = await fetchRecent();
-          setItems(list);
-          setRecentMeta({ total, favoriteCount });
-          if (!list.some((i) => i.url === heroUrl)) {
-            setHeroUrl(list.length ? list[0].url : "");
-          }
-        } catch {
-          /* keep the current list; the status still reports */
-        }
-        setStatus({ kind: "ok", text: `Deleted ${j.deleted ?? 0} images` });
-      }
-    } catch (e) {
-      setStatus({ kind: "err", text: "Network error: " + e });
-    }
-    setDeletingOthers(false);
   };
 
   // Upscale the hero image (improvements #39 + #41): the context
@@ -928,7 +881,7 @@ export default function MainPage() {
   return (
     <>
       {subscription && <AllowanceBars subscription={subscription} />}
-      <Viewer heroUrl={heroUrl} status={status} busy={generating || upscaling || enhancing} items={items} formSize={size} onSelect={selectThumb} onRestoreHero={restoreFromHero} onUpscale={() => setUpscaleOpen(true)} upscaling={upscaling} onEnhance={() => setEnhanceOpen(true)} enhancing={enhancing} onHeroLoad={(url, w, h) => setHeroSize({ url, w, h })} onDownloadClean={downloadCleanHero} onUseAsBaseImage={useHeroAsBaseImage} heroFavorite={heroFavorite} onToggleFavorite={toggleFavorite} othersCount={recentMeta.total - recentMeta.favoriteCount} favoritesCount={recentMeta.favoriteCount} onDeleteOthers={deleteOthers} deletingOthers={deletingOthers} />
+      <Viewer heroUrl={heroUrl} status={status} busy={generating || upscaling || enhancing} items={items} formSize={size} onSelect={selectThumb} onRestoreHero={restoreFromHero} onUpscale={() => setUpscaleOpen(true)} upscaling={upscaling} onEnhance={() => setEnhanceOpen(true)} enhancing={enhancing} onHeroLoad={(url, w, h) => setHeroSize({ url, w, h })} onDownloadClean={downloadCleanHero} onUseAsBaseImage={useHeroAsBaseImage} heroFavorite={heroFavorite} onToggleFavorite={toggleFavorite} />
       <FabRow generating={generating} onGenerate={generate} onOpenForm={openModal} />
       <FormModal open={modalOpen} onRequestClose={closeModal}>
         <GenerateForm form={form} />

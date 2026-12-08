@@ -250,28 +250,6 @@ export async function requestFavorite(
   return { status: r.status, json: (await r.json()) as FavoriteResponse };
 }
 
-export interface DeleteOthersResponse {
-  ok: boolean;
-  deleted?: number;
-  error?: string;
-}
-
-// Bulk-delete every outputs/ image that is NOT a favorite
-// (improvement #61). Returns how many files were deleted.
-export async function requestDeleteOthers(
-  token: string,
-): Promise<{ status: number; json: DeleteOthersResponse }> {
-  const r = await fetch("api/delete-others", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + token,
-    },
-    body: JSON.stringify({}),
-  });
-  return { status: r.status, json: (await r.json()) as DeleteOthersResponse };
-}
-
 export async function requestGenerate(
   token: string,
   body: GenerateRequest,
