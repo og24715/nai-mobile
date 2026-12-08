@@ -8,7 +8,7 @@ import { UpscaleDialog } from "@/components/UpscaleDialog";
 import { EnhanceDialog, type EnhanceScale } from "@/components/EnhanceDialog";
 import { MaskEditor } from "@/components/MaskEditor";
 import { Viewer, type StatusState } from "@/components/Viewer";
-import { useCharacters } from "@/hooks/useCharacters";
+import { MAX_CHARS, useCharacters } from "@/hooks/useCharacters";
 import { usePersistedField } from "@/hooks/usePersistedField";
 import {
   fetchRecent,
@@ -503,9 +503,26 @@ export default function MainPage() {
   const applyRestore = (sel: RestoreSelection) => {
     const r = pendingRestore;
     if (!r) return;
+    let statusText = "Settings restored from the image";
     if (sel.prompt && r.prompt !== undefined) setPrompt(r.prompt);
     if (sel.negative && r.negative !== undefined) setNegative(r.negative);
-    if (sel.chars && r.chars !== undefined) updateChars(r.chars);
+    if (sel.chars && r.chars !== undefined) {
+      if (sel.charsMode === "add") {
+        // Add mode (improvement #122): append after the current
+        // characters, capped at MAX_CHARS; say so in the status
+        // line when the cap dropped some instead of truncating
+        // silently.
+        const merged = [...chars, ...r.chars].slice(0, MAX_CHARS);
+        const added = merged.length - chars.length;
+        updateChars(merged);
+        statusText =
+          added < r.chars.length
+            ? `Settings restored — added ${added} of ${r.chars.length} characters (${MAX_CHARS} max)`
+            : `Settings restored — ${added} character${added === 1 ? "" : "s"} added`;
+      } else {
+        updateChars(r.chars);
+      }
+    }
     if (sel.settings) {
       if (r.model !== undefined) setModel(r.model);
       if (r.size !== undefined) setSize(r.size);
@@ -516,7 +533,7 @@ export default function MainPage() {
     if (sel.seed && r.seed !== undefined) setSeed(r.seed);
     setPendingRestore(null);
     clearMask();
-    setStatus({ kind: "ok", text: "Settings restored from the image" });
+    setStatus({ kind: "ok", text: statusText });
     openModal();
   };
 

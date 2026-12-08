@@ -19,6 +19,10 @@ export interface RestoreSelection {
   chars: boolean;
   settings: boolean;
   seed: boolean;
+  // Characters import mode (improvement #122): "replace" overwrites
+  // the current character list (the pre-#122 behaviour), "add"
+  // appends the restored characters after the current ones.
+  charsMode: "replace" | "add";
 }
 
 interface Props {
@@ -50,7 +54,7 @@ function settingsSummary(r: RestoredForm): string {
 }
 
 interface GroupDef {
-  key: keyof RestoreSelection;
+  key: "prompt" | "negative" | "chars" | "settings" | "seed";
   label: string;
   present: boolean;
   preview: string;
@@ -107,6 +111,9 @@ function groupsOf(r: RestoredForm): GroupDef[] {
 // except seed (restoring a seed unintentionally reproduces the same
 // image, so it is opt-in). Groups the image does not contain are
 // shown disabled with a 「なし」 note. Cancelling changes nothing.
+// Characters additionally offer Replace / Add (improvement #122,
+// default Replace); Add is applied in MainPage against the
+// 6-character cap.
 export function RestoreDialog({ restored, onApply, onCancel }: Props) {
   const [sel, setSel] = useState<RestoreSelection>({
     prompt: true,
@@ -114,6 +121,7 @@ export function RestoreDialog({ restored, onApply, onCancel }: Props) {
     chars: true,
     settings: true,
     seed: false,
+    charsMode: "replace",
   });
   // Fresh defaults for every new restore (MainPage hands us a new
   // RestoredForm object each time a file is picked).
@@ -125,6 +133,7 @@ export function RestoreDialog({ restored, onApply, onCancel }: Props) {
         chars: true,
         settings: true,
         seed: false,
+        charsMode: "replace",
       });
     }
   }, [restored]);
@@ -147,38 +156,65 @@ export function RestoreDialog({ restored, onApply, onCancel }: Props) {
         </DialogHeader>
         <div className="flex flex-col gap-1">
           {groups.map((g) => (
-            <label
-              key={g.key}
-              className={cn(
-                "flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2",
-                !g.present && "cursor-default opacity-50",
-              )}
-            >
-              <input
-                type="checkbox"
-                className="mt-0.5 size-4 shrink-0 accent-primary"
-                checked={g.present && sel[g.key]}
-                disabled={!g.present}
-                onChange={(e) =>
-                  setSel((prev) => ({ ...prev, [g.key]: e.target.checked }))
-                }
-              />
-              <span className="min-w-0">
-                <span className="block text-sm font-medium">
-                  {g.label}
-                  {!g.present && (
-                    <span className="ml-2 text-xs font-normal text-muted-foreground">
-                      None
+            <div key={g.key}>
+              <label
+                className={cn(
+                  "flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2",
+                  !g.present && "cursor-default opacity-50",
+                )}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 shrink-0 accent-primary"
+                  checked={g.present && sel[g.key]}
+                  disabled={!g.present}
+                  onChange={(e) =>
+                    setSel((prev) => ({ ...prev, [g.key]: e.target.checked }))
+                  }
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">
+                    {g.label}
+                    {!g.present && (
+                      <span className="ml-2 text-xs font-normal text-muted-foreground">
+                        None
+                      </span>
+                    )}
+                  </span>
+                  {g.present && g.preview && (
+                    <span className="block text-sm break-words whitespace-pre-wrap text-muted-foreground">
+                      {g.preview}
                     </span>
                   )}
                 </span>
-                {g.present && g.preview && (
-                  <span className="block text-sm break-words whitespace-pre-wrap text-muted-foreground">
-                    {g.preview}
-                  </span>
-                )}
-              </span>
-            </label>
+              </label>
+              {g.key === "chars" && g.present && sel.chars && (
+                <div className="flex flex-col gap-1 pb-2 pl-9">
+                  {(
+                    [
+                      { value: "replace", label: "Replace current characters" },
+                      { value: "add", label: "Add after current characters" },
+                    ] as const
+                  ).map((opt) => (
+                    <label
+                      key={opt.value}
+                      className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-2"
+                    >
+                      <input
+                        type="radio"
+                        name="restore-chars-mode"
+                        className="size-4 shrink-0 accent-primary"
+                        checked={sel.charsMode === opt.value}
+                        onChange={() =>
+                          setSel((prev) => ({ ...prev, charsMode: opt.value }))
+                        }
+                      />
+                      <span className="text-sm">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
           ))}
         </div>
         <DialogFooter>
