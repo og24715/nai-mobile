@@ -39,11 +39,7 @@ import {
   readNaiSettings,
   type RestoredForm,
 } from "@/lib/pngSettings";
-import {
-  flattenAlphaPng,
-  flattenAlphaPngSurgical,
-  stripPngTextChunks,
-} from "@/lib/pngStrip";
+import { downloadCleanImage } from "@/lib/cleanDownload";
 import { TOKEN_KEY, readStored } from "@/lib/storage";
 import { toast } from "sonner";
 
@@ -419,53 +415,18 @@ export default function MainPage() {
   };
 
   // Download the hero image with its metadata stripped
-  // (improvements #62 + #64 + #67): the PNG's text chunks carry
-  // the full prompt / seed / settings, and the same payload
-  // hides in the alpha channel's least significant bits. The
-  // alpha is therefore flattened inside the IDAT stream itself
-  // (#67 — the canvas re-encode used at first, #64, inflated
-  // the file badly), and the result downloads as
-  // <name>_clean.png. Fallbacks, in order: the canvas flatten,
-  // then the chunk-stripped bytes. Non-PNG input (not expected
-  // for outputs/) falls back to downloading the original
-  // unchanged.
+  // (improvements #62 + #64 + #67). The stripping itself moved
+  // to the shared downloadCleanImage helper in #124 so the
+  // search page cleans exactly the same way; this wrapper only
+  // keeps the hero's status-line behaviour.
   const downloadCleanHero = async () => {
     if (!heroUrl) return;
-    let blob: Blob;
     try {
-      const r = await fetch(heroUrl);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      blob = await r.blob();
+      await downloadCleanImage(heroUrl);
     } catch (e) {
       setStatus({ kind: "err", text: "Network error: " + e });
       return;
     }
-    const name = decodeURIComponent(heroUrl.split("/").pop() || "image.png");
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const cleaned = stripPngTextChunks(bytes);
-    // A non-null result means the input is a well-formed PNG.
-    // Prefer the surgical IDAT-level alpha flatten (#67), which
-    // keeps the original compression; fall back to the canvas
-    // re-encode (#64), then to the chunk-stripped bytes.
-    const surgical = cleaned ? await flattenAlphaPngSurgical(bytes) : null;
-    const flattened =
-      !surgical && cleaned ? await flattenAlphaPng(blob) : null;
-    const outBlob = surgical
-      ? new Blob([surgical], { type: "image/png" })
-      : (flattened ??
-        (cleaned ? new Blob([cleaned], { type: "image/png" }) : blob));
-    const outName = cleaned
-      ? name.replace(/\.png$/i, "") + "_clean.png"
-      : name;
-    const url = URL.createObjectURL(outBlob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = outName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    // Revoke after the browser has had time to start the download.
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
     setStatus({ kind: "ok", text: "Downloaded without metadata" });
   };
 

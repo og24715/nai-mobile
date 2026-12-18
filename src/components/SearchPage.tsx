@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Heart, Search, Shuffle } from "lucide-react";
+import { Download, Heart, Search, Shuffle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { usePersistedField } from "@/hooks/usePersistedField";
 import { fetchSearch, type SearchItem } from "@/lib/api";
+import { downloadCleanImage } from "@/lib/cleanDownload";
+import { toast } from "sonner";
 
 // Search page (/search, improvement #95): full-text search over every
 // generated image in outputs/. The server matches each term against
@@ -70,6 +72,17 @@ import { fetchSearch, type SearchItem } from "@/lib/api";
 // once results are known and the URL is corrected with
 // replaceState. The favorites state is deliberately not in the
 // URL and survives popstate unchanged.
+//
+// Improvement #124: each result also carries a small round
+// download button at the image's bottom-right (outside the
+// open-original link, so tapping it never opens the original)
+// that saves the image with its metadata stripped, through the
+// same shared cleaning as the main screen's hero download
+// (downloadCleanImage: text chunks dropped, alpha-channel
+// payload flattened, saved as <name>_clean.png). While an item
+// is cleaning its button is disabled and shows a spinner; a
+// failure is reported with toast.error, like the main page's
+// error toasts.
 type ColsChoice = "auto" | "1" | "2" | "3" | "4" | "5" | "6";
 
 const COLS_OPTIONS: { value: ColsChoice; label: string }[] = [
@@ -188,6 +201,29 @@ export default function SearchPage() {
   // storage) falls back to "auto" instead of breaking the grid.
   const [colsStored, setColsStored] = usePersistedField("searchCols", "auto");
   const cols: ColsChoice = isColsChoice(colsStored) ? colsStored : "auto";
+  // Names of the results whose clean download (#124) is in
+  // flight; each result's button tracks only its own item.
+  const [cleaningNames, setCleaningNames] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+
+  // Save one result without its metadata (#124), via the shared
+  // helper the main screen uses. Success needs no extra UI --
+  // the download itself is the feedback.
+  const downloadClean = async (it: SearchItem) => {
+    setCleaningNames((prev) => new Set(prev).add(it.name));
+    try {
+      await downloadCleanImage(it.url);
+    } catch (e) {
+      toast.error("Network error: " + e);
+    } finally {
+      setCleaningNames((prev) => {
+        const next = new Set(prev);
+        next.delete(it.name);
+        return next;
+      });
+    }
+  };
 
   // Fetch one page and make items / total / page agree with it.
   // The requested page is clamped to the real page count once
@@ -450,11 +486,12 @@ export default function SearchPage() {
           <div className={`mt-4 grid items-start gap-5 ${GRID_COLS[cols]}`}>
             {items.map((it) => (
               <div key={it.name}>
+                <div className="relative">
                 <a
                   href={it.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="relative block"
+                  className="block"
                 >
                   <img
                     src={it.url}
@@ -479,6 +516,20 @@ export default function SearchPage() {
                     </span>
                   )}
                 </a>
+                <button
+                  type="button"
+                  onClick={() => void downloadClean(it)}
+                  disabled={cleaningNames.has(it.name)}
+                  aria-label="Download without metadata"
+                  className="absolute right-2 bottom-2 rounded-full bg-black/55 p-1.5 text-white disabled:opacity-70"
+                >
+                  {cleaningNames.has(it.name) ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <Download className="size-3.5" />
+                  )}
+                </button>
+                </div>
                 {dateLabel(it.mtime) && (
                   <p className="mt-1 text-left text-xs text-stone-500">{dateLabel(it.mtime)}</p>
                 )}
