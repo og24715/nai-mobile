@@ -7,7 +7,11 @@
 // no new dependencies.
 import { MODELS, SAMPLERS, SIZES } from "@/lib/options";
 import { splitWeightedSections } from "@/lib/promptTags";
-import type { CharPrompt } from "@/hooks/useCharacters";
+import {
+  parseCharCenter,
+  type CharCenter,
+  type CharPrompt,
+} from "@/hooks/useCharacters";
 
 export interface NaiImageSettings {
   params: Record<string, unknown>;
@@ -137,6 +141,21 @@ interface CaptionLike {
 }
 interface CaptionBlock {
   caption?: { base_caption?: unknown; char_captions?: CaptionLike[] };
+  use_coords?: unknown;
+}
+
+// A character's stored placement (#125): the first entry of its
+// caption centers, kept exactly as the image recorded it. When
+// the image says coordinates were not used (the official
+// client's AI's Choice), the placement restores as Auto instead
+// of pinning whatever centre happened to be recorded.
+function captionCenter(
+  c: CaptionLike | undefined,
+  useCoords: unknown,
+): CharCenter | null {
+  if (useCoords === false) return null;
+  const centers = c?.centers;
+  return Array.isArray(centers) ? parseCharCenter(centers[0]) : null;
 }
 
 function mapChars(params: Record<string, unknown>): CharPrompt[] | undefined {
@@ -147,6 +166,7 @@ function mapChars(params: Record<string, unknown>): CharPrompt[] | undefined {
     const ncaps = v4n?.caption?.char_captions;
     return caps.slice(0, 6).map((c, i) => ({
       enabled: true,
+      center: captionCenter(c, v4p?.use_coords),
       prompt: splitWeightedSections(str(c?.char_caption) ?? ""),
       negative: splitWeightedSections(
         (Array.isArray(ncaps) ? str(ncaps[i]?.char_caption) : undefined) ??
@@ -157,9 +177,14 @@ function mapChars(params: Record<string, unknown>): CharPrompt[] | undefined {
   const legacy = params.characterPrompts;
   if (Array.isArray(legacy)) {
     return legacy.slice(0, 6).map((c) => {
-      const o = (c ?? {}) as { prompt?: unknown; uc?: unknown };
+      const o = (c ?? {}) as {
+        prompt?: unknown;
+        uc?: unknown;
+        center?: unknown;
+      };
       return {
         enabled: true,
+        center: parseCharCenter(o.center),
         prompt: splitWeightedSections(str(o.prompt) ?? ""),
         negative: splitWeightedSections(str(o.uc) ?? ""),
       };

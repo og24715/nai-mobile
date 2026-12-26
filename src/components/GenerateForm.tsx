@@ -21,6 +21,11 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
   Attachment,
   AttachmentAction,
   AttachmentActions,
@@ -41,7 +46,11 @@ import {
 import { cn } from "cn";
 import { MODELS, SAMPLERS, SIZES } from "@/lib/options";
 import { modelCaps } from "@/lib/capabilities";
-import { MAX_CHARS, type CharPrompt } from "@/hooks/useCharacters";
+import {
+  MAX_CHARS,
+  type CharCenter,
+  type CharPrompt,
+} from "@/hooks/useCharacters";
 
 export interface FormState {
   // Restore settings from a device image (improvements #23 +
@@ -177,6 +186,139 @@ const sectionContentCls = "flex flex-col gap-6 pt-2 pb-4";
 // The whole generation form. Rendered inside the bottom drawer;
 // every field auto-saves to localStorage on change, so the ▶ FAB can
 // generate from these values without the sheet being open.
+
+// Character placement picker (improvement #125): the official
+// client's 5x5 grid, one cell per tap, plus Auto. Auto is the
+// default and keeps the old behaviour — the server spaces the
+// character evenly across the width — so the trigger's mini-map
+// dot shows where Auto would put this character (autoCenter,
+// computed by the form over the enabled, non-empty characters,
+// mirroring the server). A fixed placement shows its dot solid;
+// Auto shows it muted. Other characters appear in the grid as
+// their numbers, so overlaps are visible before generating. A
+// centre restored from an image off the grid highlights its
+// nearest cell and is kept exactly until a cell is tapped.
+const POSITION_GRID = [0.1, 0.3, 0.5, 0.7, 0.9];
+
+function nearestCell(center: CharCenter): { row: number; col: number } {
+  const nearest = (v: number) =>
+    POSITION_GRID.reduce(
+      (best, g, i) =>
+        Math.abs(g - v) < Math.abs(POSITION_GRID[best] - v) ? i : best,
+      0,
+    );
+  return { row: nearest(center.y), col: nearest(center.x) };
+}
+
+function CharPositionPicker({
+  index,
+  center,
+  autoCenter,
+  others,
+  onChange,
+}: {
+  index: number;
+  center: CharCenter | null;
+  autoCenter: CharCenter;
+  others: { index: number; center: CharCenter }[];
+  onChange: (center: CharCenter | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const shown = center ?? autoCenter;
+  const selected = center ? nearestCell(center) : null;
+  const pick = (next: CharCenter | null) => {
+    onChange(next);
+    setOpen(false);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        aria-label={`Character ${index + 1} position: ${
+          center ? "fixed" : "auto"
+        }`}
+        className="flex h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground active:bg-accent"
+      >
+        <span className="relative block h-5 w-5 rounded-[4px] border border-border bg-background">
+          <span
+            className={cn(
+              "absolute h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full",
+              center ? "bg-primary" : "bg-muted-foreground/50",
+            )}
+            style={{
+              left: `${shown.x * 100}%`,
+              top: `${shown.y * 100}%`,
+            }}
+          />
+        </span>
+        {center ? "Fixed" : "Auto"}
+      </PopoverTrigger>
+      <PopoverContent className="w-[min(280px,90vw)] p-3">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-medium">
+            Char {index + 1} position
+          </span>
+          <Button
+            type="button"
+            variant={center ? "secondary" : "default"}
+            aria-pressed={!center}
+            onClick={() => pick(null)}
+            className="h-8 rounded-full px-3 text-xs"
+          >
+            Auto
+          </Button>
+        </div>
+        <div className="grid grid-cols-5 gap-1.5">
+          {POSITION_GRID.map((y, row) =>
+            POSITION_GRID.map((x, col) => {
+              const isSelected =
+                selected?.row === row && selected?.col === col;
+              const here = others.filter((o) => {
+                const cell = nearestCell(o.center);
+                return cell.row === row && cell.col === col;
+              });
+              return (
+                <button
+                  key={`${row}-${col}`}
+                  type="button"
+                  aria-label={`Position row ${row + 1}, column ${col + 1}`}
+                  aria-pressed={isSelected}
+                  onClick={() => pick({ x, y })}
+                  className={cn(
+                    "relative aspect-square touch-manipulation rounded-md border border-border bg-background active:bg-accent",
+                    isSelected &&
+                      "border-primary bg-primary text-primary-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                      isSelected
+                        ? "bg-primary-foreground"
+                        : "bg-muted-foreground/40",
+                    )}
+                  />
+                  {here.length > 0 && (
+                    <span
+                      className={cn(
+                        "absolute right-0.5 bottom-0.5 text-[10px] leading-none font-semibold",
+                        isSelected
+                          ? "text-primary-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {here.map((o) => o.index + 1).join(" ")}
+                    </span>
+                  )}
+                </button>
+              );
+            }),
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function GenerateForm({ form }: { form: FormState }) {
   const stepsNum = numOr(form.steps, 28);
   const scaleNum = numOr(form.scale, 5);
@@ -209,8 +351,25 @@ export function GenerateForm({ form }: { form: FormState }) {
     form.updateChars(form.chars.filter((_, j) => j !== i));
   const addChar = () => {
     if (form.chars.length < MAX_CHARS) {
-      form.updateChars([...form.chars, { prompt: "", negative: "", enabled: true }]);
+      form.updateChars([
+        ...form.chars,
+        { prompt: "", negative: "", enabled: true, center: null },
+      ]);
     }
+  };
+
+  // Where Auto would put each character (#125), for the position
+  // pickers' mini-maps: the server spaces the enabled, non-empty
+  // characters evenly, so mirror that here. A character outside
+  // that set (disabled or empty) shows the centre.
+  const autoChars = form.chars.filter(
+    (c) => c.enabled && c.prompt.trim(),
+  );
+  const autoCenterFor = (c: CharPrompt): CharCenter => {
+    const i = autoChars.indexOf(c);
+    return i >= 0
+      ? { x: (i + 0.5) / autoChars.length, y: 0.5 }
+      : { x: 0.5, y: 0.5 };
   };
 
   return (
@@ -569,15 +728,33 @@ export function GenerateForm({ form }: { form: FormState }) {
                     />
                     <span className="text-sm text-muted-foreground">Char {i + 1}</span>
                   </span>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    aria-label={`Remove character ${i + 1}`}
-                    onClick={() => removeChar(i)}
-                    className="h-9 w-9 rounded-full border border-border p-0 text-base"
-                  >
-                    ×
-                  </Button>
+                  <span className="flex items-center gap-2">
+                    <CharPositionPicker
+                      index={i}
+                      center={c.center ?? null}
+                      autoCenter={autoCenterFor(c)}
+                      others={form.chars.flatMap((o, j) =>
+                        j !== i && o.enabled && o.prompt.trim()
+                          ? [
+                              {
+                                index: j,
+                                center: o.center ?? autoCenterFor(o),
+                              },
+                            ]
+                          : [],
+                      )}
+                      onChange={(center) => setChar(i, { center })}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      aria-label={`Remove character ${i + 1}`}
+                      onClick={() => removeChar(i)}
+                      className="h-9 w-9 rounded-full border border-border p-0 text-base"
+                    >
+                      ×
+                    </Button>
+                  </span>
                 </div>
                 {/* Same tabs pattern as the main prompt section (#17),
                     in a compact size for these repeated blocks: the

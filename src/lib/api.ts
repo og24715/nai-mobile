@@ -26,7 +26,13 @@ export interface GenerateRequest {
   scale: number;
   sampler: string;
   seed: number | null;
-  characters: { prompt: string; negative: string }[];
+  // center (#125): the character's fixed placement as 0..1
+  // fractions, or null for Auto (even spacing, server-side).
+  characters: {
+    prompt: string;
+    negative: string;
+    center: { x: number; y: number } | null;
+  }[];
   // img2img (improvement #43): present only when a base image is
   // attached in the form. image is PNG base64 (no data: prefix),
   // already cover-cropped/resized by the client to the selected

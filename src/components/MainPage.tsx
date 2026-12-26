@@ -719,11 +719,17 @@ export default function MainPage() {
       // response and is only shown in the status line — it is never
       // written back into the seed field or localStorage.
       seed: seed === "" ? null : Number(seed),
-      // Disabled characters (#112) are left out entirely; the
-      // server assigns caption centers over the ones it receives.
+      // Disabled characters (#112) are left out entirely. A
+      // character with a fixed placement (#125) sends its centre;
+      // Auto characters send null and the server spaces them
+      // evenly over the ones it receives, as before.
       characters: chars
         .filter((c) => c.enabled)
-        .map((c) => ({ prompt: c.prompt, negative: c.negative })),
+        .map((c) => ({
+          prompt: c.prompt,
+          negative: c.negative,
+          center: c.center ?? null,
+        })),
       ...(sendImage
         ? {
             image: sendImage,

@@ -51,7 +51,13 @@ if (process.env.NAI_OUTPUTS_DIR) {
   fs.mkdirSync(OUTPUTS, { recursive: true });
 }
 
-interface CharInput { prompt?: string; negative?: string }
+interface CharInput {
+  prompt?: string;
+  negative?: string;
+  // Fixed placement (#125) as 0..1 fractions; null / absent =
+  // Auto, spaced evenly across the width by the server.
+  center?: { x?: unknown; y?: unknown } | null;
+}
 interface GenInput {
   prompt?: string; negative?: string; model?: string;
   width?: number; height?: number; steps?: number; scale?: number;
@@ -140,7 +146,25 @@ function buildPayload(g: GenInput) {
   const chars = (Array.isArray(g.characters) ? g.characters : [])
     .filter((c) => c && String(c.prompt || "").trim())
     .slice(0, 6)
-    .map((c) => ({ prompt: String(c.prompt).trim(), negative: String(c.negative || "").trim() }));
+    .map((c) => ({
+      prompt: String(c.prompt).trim(),
+      negative: String(c.negative || "").trim(),
+      // A centre counts only with both coordinates finite;
+      // anything else falls back to Auto for that character.
+      center:
+        c.center &&
+        Number.isFinite(Number(c.center.x)) &&
+        Number.isFinite(Number(c.center.y)) &&
+        c.center.x !== null &&
+        c.center.y !== null &&
+        c.center.x !== "" &&
+        c.center.y !== ""
+          ? {
+              x: clamp01(Number(c.center.x), 0.5),
+              y: clamp01(Number(c.center.y), 0.5),
+            }
+          : null,
+    }));
   const isV4 = V4_MODELS.has(model);
   // Inpaint (improvement #111): a base image plus a painted mask
   // makes this an infill. The model actually sent is the
@@ -181,8 +205,12 @@ function buildPayload(g: GenInput) {
       parameters.sm = false; parameters.sm_dyn = false;
       parameters.dynamic_thresholding = false;
     }
-    // Centers are auto-assigned evenly across the width: x = (i + 0.5) / n.
-    const centerAt = (i: number) => ({ x: (i + 0.5) / chars.length, y: 0.5 });
+    // A character with a fixed placement (#125) keeps it; Auto
+    // characters are spaced evenly across the width as before,
+    // x = (i + 0.5) / n over all characters sent, so fixing one
+    // character never moves the others.
+    const centerAt = (i: number) =>
+      chars[i].center ?? { x: (i + 0.5) / chars.length, y: 0.5 };
     parameters.v4_prompt = {
       caption: {
         base_caption: prompt,
