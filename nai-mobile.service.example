@@ -3,6 +3,9 @@ Description=NovelAI mobile front (React + TypeScript)
 After=network.target
 
 [Service]
+# Optional: save generations somewhere other than ~/workspace/nai-mobile/outputs
+# (the directory must already exist, e.g. on a bulk HDD).
+#Environment=NAI_OUTPUTS_DIR=/mnt/hdd3tb/生成物/NAI-mobile/outputs
 ExecStart=%h/.local/bin/node %h/workspace/nai-mobile/dist-server/server.js
 WorkingDirectory=%h/workspace/nai-mobile
 Restart=on-failure

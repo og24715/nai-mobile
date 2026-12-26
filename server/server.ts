@@ -18,7 +18,14 @@ installNovelaiDnsFallback();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const ROOT = path.join(__dirname, "..");
-const OUTPUTS = path.join(ROOT, "outputs");
+// Output directory: NAI_OUTPUTS_DIR overrides the default outputs/
+// next to the server (e.g. a folder on a bulk HDD). An explicitly
+// configured directory must already exist -- if its drive is not
+// mounted, fail loudly instead of silently creating a fresh folder
+// on the system disk and saving generations there.
+const OUTPUTS = process.env.NAI_OUTPUTS_DIR
+  ? path.resolve(process.env.NAI_OUTPUTS_DIR)
+  : path.join(ROOT, "outputs");
 const STATIC = path.join(ROOT, "dist");
 const PORT = Number(process.env.PORT) || 8196;
 const API_URL = "https://image.novelai.net/ai/generate-image";
@@ -27,12 +34,22 @@ const ENCODE_VIBE_URL = "https://image.novelai.net/ai/encode-vibe";
 const SUBSCRIPTION_URL = "https://image.novelai.net/user/subscription";
 const SUGGEST_URL = "https://image.novelai.net/ai/generate-image/suggest-tags";
 const UA = "Mozilla/5.0 (X11; Linux x86_64; rv:144.0) Gecko/20100101 Firefox/144.0";
-const DATA_DIR = path.join(ROOT, "data");
+const DATA_DIR = process.env.NAI_DATA_DIR
+  ? path.resolve(process.env.NAI_DATA_DIR)
+  : path.join(ROOT, "data");
+const CATALOG_FILE = path.join(DATA_DIR, "output-catalog.json");
 const PERSONAL_CACHE_FILE = path.join(DATA_DIR, "personal-tags.json");
 const FAVORITES_FILE = path.join(DATA_DIR, "favorites.json");
 const SEARCH_CACHE_FILE = path.join(DATA_DIR, "search-index.json");
 
-fs.mkdirSync(OUTPUTS, { recursive: true });
+if (process.env.NAI_OUTPUTS_DIR) {
+  if (!fs.existsSync(OUTPUTS) || !fs.statSync(OUTPUTS).isDirectory()) {
+    console.error(`NAI_OUTPUTS_DIR does not exist or is not a directory: ${OUTPUTS}`);
+    process.exit(1);
+  }
+} else {
+  fs.mkdirSync(OUTPUTS, { recursive: true });
+}
 
 interface CharInput { prompt?: string; negative?: string }
 interface GenInput {
@@ -707,8 +724,8 @@ function aggregatePersonalCounts(): Map<string, PersonalEntry> {
 
 function refreshPersonalCounts(): Map<string, PersonalEntry> {
   const files = loadPersonalFiles();
-  const names = outputPngNames();
-  const listed = new Set(names);
+  const entries = outputEntries();
+  const listed = new Set(entries.map((e) => e.name));
   let changed = false;
   for (const name of [...files.keys()]) {
     if (!listed.has(name)) {
@@ -716,19 +733,13 @@ function refreshPersonalCounts(): Map<string, PersonalEntry> {
       changed = true;
     }
   }
-  for (const name of names) {
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(path.join(OUTPUTS, name));
-    } catch {
-      continue; /* vanished mid-scan */
-    }
-    const prev = files.get(name);
-    if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) continue;
-    files.set(name, {
-      mtimeMs: st.mtimeMs,
-      size: st.size,
-      tags: parsePersonalFileTags(name),
+  for (const entry of entries) {
+    const prev = files.get(entry.name);
+    if (prev && prev.mtimeMs === entry.mtimeMs && prev.size === entry.size) continue;
+    files.set(entry.name, {
+      mtimeMs: entry.mtimeMs,
+      size: entry.size,
+      tags: parsePersonalFileTags(entry.name),
     });
     changed = true;
   }
@@ -765,11 +776,133 @@ function getPersonalCounts(): Promise<Map<string, PersonalEntry>> {
 // plain JSON array of output filenames in data/favorites.json
 // (gitignored with the rest of data/). Entries whose files have
 // disappeared are pruned whenever the store is read or written.
-function outputPngNames(): string[] {
+// --- Output catalog ----------------------------------------------------
+// The gallery used to readdir + stat every PNG in outputs/ on each
+// /api/recent (and stat every file again on each search/personal-tags
+// refresh), so opening it got slower in direct proportion to the file
+// count -- ~74s at 96k files on the NTFS bulk HDD. The catalog is the
+// persistent index that removes that dependency: name/mtime/size per
+// PNG, stored in data/output-catalog.json, loaded at startup, and
+// updated in place whenever this server writes an output. Freshness
+// against changes made outside the server is checked with ONE stat of
+// the outputs directory itself: adding, deleting or renaming a file
+// changes the directory mtime and triggers a single rescan, while an
+// unchanged directory serves straight from the catalog. (Editing a
+// file's contents in place from outside, without touching the
+// directory, is the one change this cannot see; the server's own
+// replace/upscale/enhance/generate paths update the catalog directly.)
+interface OutputEntry {
+  name: string;
+  mtimeMs: number;
+  size: number;
+}
+let outputCatalog: Map<string, OutputEntry> | null = null;
+let outputCatalogDirMtimeMs: number | null = null;
+
+function scanOutputCatalog(): Map<string, OutputEntry> {
+  const map = new Map<string, OutputEntry>();
   try {
-    return fs.readdirSync(OUTPUTS).filter((f) => f.toLowerCase().endsWith(".png"));
+    for (const name of fs.readdirSync(OUTPUTS)) {
+      if (!name.toLowerCase().endsWith(".png")) continue;
+      try {
+        const st = fs.statSync(path.join(OUTPUTS, name));
+        map.set(name, { name, mtimeMs: st.mtimeMs, size: st.size });
+      } catch {
+        /* vanished mid-scan */
+      }
+    }
+    outputCatalogDirMtimeMs = fs.statSync(OUTPUTS).mtimeMs;
   } catch {
-    return [];
+    outputCatalogDirMtimeMs = null;
+  }
+  return map;
+}
+
+function saveOutputCatalog(): void {
+  if (!outputCatalog) return;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    // Write-then-rename so a crash mid-save keeps the previous catalog.
+    const tmp = CATALOG_FILE + ".tmp";
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({
+        version: 1,
+        outputs: OUTPUTS,
+        dirMtimeMs: outputCatalogDirMtimeMs,
+        entries: [...outputCatalog.values()],
+      }),
+    );
+    fs.renameSync(tmp, CATALOG_FILE);
+  } catch {
+    /* catalog persistence is best-effort; a rescan rebuilds it */
+  }
+}
+
+function loadOutputCatalog(): Map<string, OutputEntry> {
+  if (outputCatalog) return outputCatalog;
+  try {
+    const j = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8")) as {
+      version?: number;
+      outputs?: string;
+      dirMtimeMs?: number | null;
+      entries?: OutputEntry[];
+    };
+    if (j && j.version === 1 && j.outputs === OUTPUTS && Array.isArray(j.entries)) {
+      const map = new Map<string, OutputEntry>();
+      for (const e of j.entries) {
+        if (
+          e &&
+          typeof e.name === "string" &&
+          typeof e.mtimeMs === "number" &&
+          typeof e.size === "number"
+        ) {
+          map.set(e.name, { name: e.name, mtimeMs: e.mtimeMs, size: e.size });
+        }
+      }
+      outputCatalog = map;
+      outputCatalogDirMtimeMs =
+        typeof j.dirMtimeMs === "number" ? j.dirMtimeMs : null;
+      return outputCatalog;
+    }
+  } catch {
+    /* no usable catalog -- scan once and build it */
+  }
+  outputCatalog = scanOutputCatalog();
+  saveOutputCatalog();
+  return outputCatalog;
+}
+
+function outputEntries(): OutputEntry[] {
+  const catalog = loadOutputCatalog();
+  let dirMtimeMs: number;
+  try {
+    dirMtimeMs = fs.statSync(OUTPUTS).mtimeMs;
+  } catch {
+    return [...catalog.values()];
+  }
+  if (outputCatalogDirMtimeMs !== null && dirMtimeMs !== outputCatalogDirMtimeMs) {
+    // Something outside this server added/removed/renamed a file.
+    outputCatalog = scanOutputCatalog();
+    saveOutputCatalog();
+    return [...outputCatalog.values()];
+  }
+  return [...catalog.values()];
+}
+
+function outputPngNames(): string[] {
+  return outputEntries().map((e) => e.name);
+}
+
+// Record one output this server just wrote, without rescanning.
+function catalogUpsert(name: string): void {
+  try {
+    const st = fs.statSync(path.join(OUTPUTS, name));
+    loadOutputCatalog().set(name, { name, mtimeMs: st.mtimeMs, size: st.size });
+    outputCatalogDirMtimeMs = fs.statSync(OUTPUTS).mtimeMs;
+    saveOutputCatalog();
+  } catch {
+    /* best-effort: the directory-mtime check rescans if this missed */
   }
 }
 
@@ -927,7 +1060,7 @@ function extractPngTextHead(file: string): Map<string, string> | null {
   }
 }
 
-function buildSearchRecord(name: string, st: fs.Stats): SearchRecord {
+function buildSearchRecord(name: string, entry: OutputEntry): SearchRecord {
   const texts = extractPngTextHead(path.join(OUTPUTS, name));
   let text = "";
   let seed: number | null = null;
@@ -943,10 +1076,10 @@ function buildSearchRecord(name: string, st: fs.Stats): SearchRecord {
       /* unparsable Comment */
     }
   }
-  const dims = pngSize(name, st.mtimeMs, st.size);
+  const dims = pngSize(name, entry.mtimeMs, entry.size);
   return {
-    mtimeMs: st.mtimeMs,
-    size: st.size,
+    mtimeMs: entry.mtimeMs,
+    size: entry.size,
     text,
     seed,
     model: texts?.get("Source") || null,
@@ -1009,8 +1142,8 @@ function saveSearchRecords(): void {
 
 async function refreshSearchIndex(): Promise<SearchEntry[]> {
   const records = loadSearchRecords();
-  const names = outputPngNames();
-  const listed = new Set(names);
+  const catalogEntries = outputEntries();
+  const listed = new Set(catalogEntries.map((e) => e.name));
   let changed = false;
   for (const name of [...records.keys()]) {
     if (!listed.has(name)) {
@@ -1019,23 +1152,17 @@ async function refreshSearchIndex(): Promise<SearchEntry[]> {
     }
   }
   const entries: SearchEntry[] = [];
-  for (const name of names) {
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(path.join(OUTPUTS, name));
-    } catch {
-      continue; /* vanished mid-scan */
-    }
-    const prev = records.get(name);
-    if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
-      entries.push({ name, ...prev });
+  for (const entry of catalogEntries) {
+    const prev = records.get(entry.name);
+    if (prev && prev.mtimeMs === entry.mtimeMs && prev.size === entry.size) {
+      entries.push({ name: entry.name, ...prev });
       continue;
     }
     try {
-      const rec = buildSearchRecord(name, st);
-      records.set(name, rec);
+      const rec = buildSearchRecord(entry.name, entry);
+      records.set(entry.name, rec);
       changed = true;
-      entries.push({ name, ...rec });
+      entries.push({ name: entry.name, ...rec });
     } catch {
       /* skip an unreadable PNG */
     }
@@ -1086,8 +1213,8 @@ const server = http.createServer(async (req, res) => {
       // listing (not just the 30 shown) so the client's
       // Delete-Others confirmation can state exact numbers.
       const favs = new Set(readFavorites());
-      const all = fs.readdirSync(OUTPUTS).filter((f) => f.toLowerCase().endsWith(".png"))
-        .map((f) => { const st = fs.statSync(path.join(OUTPUTS, f)); return { name: f, mtime: st.mtimeMs, size: st.size }; })
+      const all = outputEntries()
+        .map((e) => ({ name: e.name, mtime: e.mtimeMs, size: e.size }))
         .sort((a, b) => b.mtime - a.mtime);
       const items = all.slice(0, 30)
         .map((x) => {
@@ -1345,6 +1472,7 @@ const server = http.createServer(async (req, res) => {
       if (!merged) { sendJson(res, 400, { ok: false, error: "Replacement is not a PNG" }); return; }
       fs.writeFileSync(path.join(OUTPUTS, name), merged);
       writeXmpSidecar(name);
+      catalogUpsert(name);
       sendJson(res, 200, { ok: true, item: { name, url: "outputs/" + encodeURIComponent(name), favorite: readFavorites().includes(name) } }); return;
     }
     if (req.method === "POST" && p === "api/upscale") {
@@ -1360,7 +1488,7 @@ const server = http.createServer(async (req, res) => {
       // The name must be a file actually present in outputs/ —
       // exact match against the directory listing, so no path
       // traversal is possible.
-      const listed = fs.readdirSync(OUTPUTS).filter((f) => f.toLowerCase().endsWith(".png"));
+      const listed = outputPngNames();
       if (!name || !listed.includes(name)) { sendJson(res, 400, { ok: false, error: "Image not found" }); return; }
       // Since the V5 launch the standalone upscaler accepts ONLY
       // V5 models (V4.5 and older are rejected upstream), so the
@@ -1425,6 +1553,7 @@ const server = http.createServer(async (req, res) => {
       for (let n = 2; fs.existsSync(path.join(OUTPUTS, out)); n++) out = `${base}_up${n}.png`;
       fs.writeFileSync(path.join(OUTPUTS, out), outPng);
       writeXmpSidecar(out);
+      catalogUpsert(out);
       // Same item shape as /api/recent entries.
       sendJson(res, 200, { ok: true, item: { name: out, url: "outputs/" + encodeURIComponent(out) } }); return;
     }
@@ -1441,7 +1570,7 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse((await readBody(req)).toString("utf8")) as { name?: unknown; scale?: unknown; strength?: unknown; noise?: unknown };
       const name = typeof body.name === "string" ? body.name : "";
       // Same outputs/ exact-match validation as the upscale route.
-      const listed = fs.readdirSync(OUTPUTS).filter((f) => f.toLowerCase().endsWith(".png"));
+      const listed = outputPngNames();
       if (!name || !listed.includes(name)) { sendJson(res, 400, { ok: false, error: "Image not found" }); return; }
       const scaleSel = body.scale;
       if (!(scaleSel === 2 || scaleSel === 1.5 || scaleSel === 1 || scaleSel === "max")) { sendJson(res, 400, { ok: false, error: "Invalid scale value" }); return; }
@@ -1571,6 +1700,7 @@ const server = http.createServer(async (req, res) => {
       for (let n = 2; fs.existsSync(path.join(OUTPUTS, out)); n++) out = `${base}_enh${n}.png`;
       fs.writeFileSync(path.join(OUTPUTS, out), outPng);
       writeXmpSidecar(out);
+      catalogUpsert(out);
       // Same item shape as /api/recent entries.
       sendJson(res, 200, { ok: true, item: { name: out, url: "outputs/" + encodeURIComponent(out) } }); return;
     }
@@ -1720,6 +1850,7 @@ const server = http.createServer(async (req, res) => {
         const out = `${stamp}_seed${usedSeed ?? "na"}_${idx}.png`;
         fs.writeFileSync(path.join(OUTPUTS, out), data);
         writeXmpSidecar(out);
+        catalogUpsert(out);
         saved.push("outputs/" + encodeURIComponent(out));
       });
       sendJson(res, 200, { ok: true, images: saved, seed: usedSeed }); return;
